@@ -64,15 +64,9 @@ export const AdminAnalyticsPage = () => {
   const handleExportCSV = async () => {
     setExporting(true);
     try {
-      const response = await fetch('http://localhost:5000/api/incidents/export.csv', {
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('resq_auth_token') || 'mock-admin-token'}`,
-        },
-      });
-
-      if (!response.ok) throw new Error('Failed to generate CSV export');
-
-      const blob = await response.blob();
+      // apiFetch uses the right API address and login token, and returns CSV as text
+      const csv = await apiFetch('/incidents/export.csv');
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;

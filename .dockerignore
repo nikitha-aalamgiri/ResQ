@@ -1,0 +1,27 @@
+# Files listed here are never sent to Docker, so they cannot end up in an image.
+
+# Secrets and personal data
+**/.env
+**/.env.*
+**/.demo-citizen.json
+
+# Rebuilt inside the image (Windows copies would not work on Linux)
+**/node_modules
+**/dist
+
+# Not needed to run the app
+.git
+.gitignore
+.vscode
+.idea
+**/*.log
+**/*.md
+**/*.pdf
+**/test
+docs
+supabase
+
+# Docker's own files
+**/Dockerfile
+docker-compose.yml
+.dockerignore

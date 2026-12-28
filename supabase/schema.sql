@@ -7,13 +7,16 @@
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 
--- Ensure auth schema exists (default in Supabase; mock fallback if local vanilla pg)
-CREATE SCHEMA IF NOT EXISTS auth;
-CREATE TABLE IF NOT EXISTS auth.users (
-  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  email text UNIQUE,
-  created_at timestamptz DEFAULT now()
-);
+-- Note: the auth schema and auth.users belong to Supabase. Never create them here.
+
+-- Close new tables and sequences by default. Some Supabase projects open every new
+-- table to anon and authenticated automatically; this turns that off, so a table is
+-- reachable from the browser only if rls.sql grants it. The server keeps full access.
+-- Applies to objects created by the role running this file (postgres in SQL Editor).
+ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM anon, authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON SEQUENCES FROM anon, authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO service_role;
 
 -- 2. Enumerated Types
 DO $$ BEGIN
@@ -290,13 +293,20 @@ FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
 -- ==============================================================================
 -- 8. Enable Realtime Publications (Task 6)
 -- ==============================================================================
+-- Adds each table only if it is not already published, so this file can be re-run.
 DO $$
+DECLARE
+  t text;
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
-    ALTER PUBLICATION supabase_realtime ADD TABLE sos_requests;
-    ALTER PUBLICATION supabase_realtime ADD TABLE alerts;
-    ALTER PUBLICATION supabase_realtime ADD TABLE notifications;
-    ALTER PUBLICATION supabase_realtime ADD TABLE sms_logs;
+    FOREACH t IN ARRAY ARRAY['sos_requests', 'alerts', 'notifications', 'sms_logs'] LOOP
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_publication_tables
+        WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = t
+      ) THEN
+        EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I', t);
+      END IF;
+    END LOOP;
   END IF;
 END $$;
 
@@ -308,27 +318,61 @@ ALTER TABLE sms_logs REPLICA IDENTITY FULL;
 -- ==============================================================================
 -- 9. Automatic Profile Creation on Supabase Auth Sign Up (Task 1)
 -- ==============================================================================
+-- raw_user_meta_data is written by the person signing up, so it is never trusted for
+-- the role: every sign-up is a citizen. Promote responders and admins from the server
+-- or the SQL Editor.
 CREATE OR REPLACE FUNCTION public.handle_new_user()
 RETURNS trigger AS $$
 BEGIN
-  INSERT INTO public.profiles (id, email, full_name, role)
+  INSERT INTO public.profiles (id, email, full_name, phone, role)
   VALUES (
     new.id,
     new.email,
-    COALESCE(new.raw_user_meta_data->>'full_name', split_part(new.email, '@', 1)),
-    COALESCE((new.raw_user_meta_data->>'role')::user_role, 'citizen'::user_role)
+    COALESCE(
+      NULLIF(trim(new.raw_user_meta_data->>'full_name'), ''),
+      NULLIF(split_part(new.email, '@', 1), ''),
+      'Citizen'
+    ),
+    COALESCE(NULLIF(trim(new.raw_user_meta_data->>'phone'), ''), NULLIF(new.phone, '')),
+    'citizen'::public.user_role
   )
   ON CONFLICT (id) DO UPDATE SET
     email = EXCLUDED.email,
-    full_name = COALESCE(public.profiles.full_name, EXCLUDED.full_name);
+    phone = COALESCE(public.profiles.phone, EXCLUDED.phone);
   RETURN new;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
 
-DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
-CREATE TRIGGER on_auth_user_created
+-- OR REPLACE instead of DROP: we do not own auth.users, so we may not drop from it.
+CREATE OR REPLACE TRIGGER on_auth_user_created
   AFTER INSERT ON auth.users
   FOR EACH ROW EXECUTE FUNCTION public.handle_new_user();
+
+-- Role lock: only the server (service_role) or the SQL Editor (postgres) may set or
+-- change a role. This is a second lock behind the grants in rls.sql, so a grant or
+-- policy added by mistake later still cannot let a user promote themselves.
+-- Must stay SECURITY INVOKER (the default), so current_user is the real caller.
+CREATE OR REPLACE FUNCTION public.guard_profile_role()
+RETURNS trigger AS $$
+BEGIN
+  IF current_user IN ('postgres', 'service_role', 'supabase_admin') THEN
+    RETURN NEW;
+  END IF;
+
+  IF (TG_OP = 'INSERT' AND NEW.role <> 'citizen')
+     OR (TG_OP = 'UPDATE' AND NEW.role IS DISTINCT FROM OLD.role) THEN
+    RAISE EXCEPTION 'ROLE_CHANGE_FORBIDDEN: Only the server can set or change a role.'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SET search_path = '';
+
+DROP TRIGGER IF EXISTS trg_guard_profile_role ON profiles;
+CREATE TRIGGER trg_guard_profile_role
+  BEFORE INSERT OR UPDATE ON profiles
+  FOR EACH ROW EXECUTE FUNCTION public.guard_profile_role();
 
 -- ==============================================================================
 -- 10. SOS Status Transition Guard Trigger (Migration 004)

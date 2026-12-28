@@ -1,0 +1,51 @@
+# ResQ database setup
+
+How to set up the database on a **new** Supabase project.
+
+## Run order
+
+Open **SQL Editor** in Supabase. Paste and run one whole file at a time, in this order:
+
+| Step | File | What it does |
+|---|---|---|
+| 1 | `schema.sql` | Creates the tables, types, triggers and the sign-up function |
+| 2 | `rls.sql` | Sets who can read or write what |
+| 3 | `migrations/005_offline_foundation.sql` | Adds the access rules and starting data for `safe_zones` |
+| 4 | `seed.sql` (optional) | Adds demo data for Hyderabad. Do not use it for real users. |
+
+Run steps 1 to 3 in one sitting, before anyone uses the project. Never skip step 3: it switches on row security for `safe_zones`.
+
+Steps 1 to 3 are safe to run again. If you re-run `schema.sql`, run `rls.sql` after it. `seed.sql` can fail on a second run if a demo SOS has changed status since the first.
+
+## Why 003 and 004 are skipped
+
+- **`003_sms_support.sql`**: its contents are already in `schema.sql` and `rls.sql`. Running it now **fails**, because it adds `sms_logs` to realtime a second time.
+- **`004_status_guard.sql`**: its contents are also already in those two files. Running it changes nothing.
+
+They stay in the folder as history, and the server tests read them.
+
+## Who can do what
+
+A browser request must pass two locks: a **GRANT** (may this role touch the table at all?) and then an **RLS policy** (which rows?).
+
+| Role | Who it is | Access |
+|---|---|---|
+| `service_role` | Our server | Everything |
+| `authenticated` | A logged-in user in the browser | Read `profiles`, `sos_requests` and `sms_logs`, only the rows the policies allow |
+| `anon` | A visitor in the browser | Nothing. Public data comes through our API. |
+
+- Every SOS is created through our API, never directly in the database.
+- The server must have `SUPABASE_SERVICE_ROLE_KEY` in `server/.env`. Without it the server falls back to the public key, which can read nothing. Never put this key in the client.
+
+## Making someone a responder or admin
+
+Every sign-up becomes a `citizen`, whatever role it asks for. Users, including logged-in admins, cannot change roles from the browser. After the person has signed up, run this in the SQL Editor:
+
+```sql
+UPDATE public.profiles SET role = 'responder' WHERE email = 'person@example.com';
+```
+
+## Adding something later
+
+- **New table:** it starts closed to the browser if you create it in the SQL Editor. Still add `ALTER TABLE ... ENABLE ROW LEVEL SECURITY;`. If the browser must read it, add a `GRANT` in section 13 of `rls.sql` and a policy.
+- **New function:** PostgreSQL lets everyone call a new function. Run `rls.sql` again to close it.

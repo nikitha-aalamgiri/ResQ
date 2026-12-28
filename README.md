@@ -37,7 +37,9 @@ ResQ/
 │
 ├── supabase/                   # Supabase PostgreSQL Database Layer
 │   ├── schema.sql              # DDL schema: enums, sequence, tables, updated_at triggers, Realtime
-│   ├── rls.sql                 # Row Level Security policies (Citizen, Responder, Admin)
+│   ├── README.md               # Setup guide: exact run order and access rules
+│   ├── rls.sql                 # Row Level Security policies and grants (Citizen, Responder, Admin)
+│   ├── migrations/             # 005 is required; 003 and 004 are already in schema.sql and rls.sql
 │   └── seed.sql                # Hyderabad demo data (1 Admin, 3 Responders, 3 Citizens, 6 Zones, etc.)
 │
 ├── data/
@@ -84,7 +86,7 @@ ResQ/
 
 ## 4. Database Setup (Supabase)
 
-To initialize the database in your Supabase project (via Supabase Web SQL Editor or Supabase CLI):
+Run these files in this order in the Supabase SQL Editor. See [`supabase/README.md`](supabase/README.md) for details, including why `003` and `004` are skipped.
 
 1. **Run Table Schemas & Sequences**:
    Execute the contents of `supabase/schema.sql`.
@@ -95,11 +97,17 @@ To initialize the database in your Supabase project (via Supabase Web SQL Editor
 
 2. **Apply Row Level Security (RLS)**:
    Execute the contents of `supabase/rls.sql`.
-   - **Citizen**: Can view and create own SOS requests only (`citizen_id = auth.uid()`). Read-only access to public safety layers (zones, shelters, hospitals, blocked roads).
-   - **Responder**: Can view `open` unassigned SOS requests and incidents assigned to themselves. Can claim and update incident progress.
-   - **Admin**: Full administrative CRUD across all tables.
+   - **Visitor**: No direct database access.
+   - **Citizen**: Can read their own profile, SOS requests and SMS logs only.
+   - **Responder**: Can read `open` SOS requests and those assigned to them.
+   - **Admin**: Can read all profiles, SOS requests and SMS logs.
+   - All writes, including every new SOS, and all public safety data go through the API server.
 
-3. **Populate Demo Seed Data**:
+3. **Add Safe Zones**:
+   Execute the contents of `supabase/migrations/005_offline_foundation.sql`.
+   - Adds the access rules and starting data for `safe_zones`. Do not skip this step.
+
+4. **Populate Demo Seed Data** (optional):
    Execute the contents of `supabase/seed.sql`.
    - Seeds 1 Admin, 3 Responders (NDRF, GHMC DRF, SDRF), and 3 Citizens.
    - Seeds 6 flood zones in Hyderabad (Musi River, Begumpet Nala, Tolichowki, Saroornagar, Alwal, Hitec City).

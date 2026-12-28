@@ -1,41 +1,44 @@
 -- ==============================================================================
 -- ResQ Flood Emergency Response Platform: Row Level Security (RLS) Policies
 -- Matching Access Control Matrix:
---   - Citizen: Own SOS only; read-only public safety resources & alerts
---   - Responder: Open + own-assigned SOS requests; field resource updates
---   - Admin: Full CRUD across all tables
+--   - Citizen: Reads own profile and own SOS only
+--   - Responder: Reads open + own-assigned SOS requests
+--   - Admin: Reads all profiles, SOS requests and SMS logs
+--   - All writes, and all other tables, go through our API (service_role)
+-- A request must pass BOTH locks: the GRANTs in section 13, then these policies.
+-- Policies for tables without a grant are a second lock only; they open nothing.
 -- ==============================================================================
 
 -- 1. Helper Functions to Check Current Role securely
 CREATE OR REPLACE FUNCTION current_user_role()
-RETURNS user_role AS $$
+RETURNS public.user_role AS $$
 DECLARE
-  v_role user_role;
+  v_role public.user_role;
 BEGIN
-  SELECT role INTO v_role FROM profiles WHERE id = auth.uid();
+  SELECT role INTO v_role FROM public.profiles WHERE id = auth.uid();
   RETURN v_role;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER STABLE;
+$$ LANGUAGE plpgsql SECURITY DEFINER STABLE SET search_path = '';
 
 CREATE OR REPLACE FUNCTION is_admin()
 RETURNS boolean AS $$
 BEGIN
   RETURN EXISTS (
-    SELECT 1 FROM profiles
+    SELECT 1 FROM public.profiles
     WHERE id = auth.uid() AND role = 'admin'
   );
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER STABLE;
+$$ LANGUAGE plpgsql SECURITY DEFINER STABLE SET search_path = '';
 
 CREATE OR REPLACE FUNCTION is_responder()
 RETURNS boolean AS $$
 BEGIN
   RETURN EXISTS (
-    SELECT 1 FROM profiles
+    SELECT 1 FROM public.profiles
     WHERE id = auth.uid() AND role = 'responder'
   );
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER STABLE;
+$$ LANGUAGE plpgsql SECURITY DEFINER STABLE SET search_path = '';
 
 -- 2. Enable Row Level Security on All Tables
 ALTER TABLE profiles ENABLE ROW LEVEL SECURITY;
@@ -64,15 +67,14 @@ USING (
 );
 
 DROP POLICY IF EXISTS "Admins have full access to profiles" ON profiles;
-CREATE POLICY "Admins have full access to profiles"
-ON profiles FOR ALL
+DROP POLICY IF EXISTS "Admins can view all profiles" ON profiles;
+CREATE POLICY "Admins can view all profiles"
+ON profiles FOR SELECT
 USING (is_admin());
 
+-- Note: No client INSERT, UPDATE, or DELETE policy on profiles, not even for admins.
+-- Profile edits go through the API, and roles are set by the server or SQL Editor only.
 DROP POLICY IF EXISTS "Users can update own profile" ON profiles;
-CREATE POLICY "Users can update own profile"
-ON profiles FOR UPDATE
-USING (auth.uid() = id)
-WITH CHECK (auth.uid() = id);
 
 -- ==============================================================================
 -- 4. SOS Requests Policies (Mission-Critical Access Control)
@@ -86,12 +88,8 @@ USING (
   citizen_id = auth.uid()
 );
 
+-- Note: No client INSERT policy. Every SOS must be created through our API.
 DROP POLICY IF EXISTS "Citizens can create own SOS requests" ON sos_requests;
-CREATE POLICY "Citizens can create own SOS requests"
-ON sos_requests FOR INSERT
-WITH CHECK (
-  citizen_id = auth.uid() OR citizen_id IS NULL
-);
 
 -- Note: Direct client UPDATE policies are revoked per Step 3 requirement.
 -- All status transitions must be executed via backend endpoints using the service role.
@@ -253,4 +251,25 @@ CREATE POLICY "Admins have full read access to sms logs"
 ON sms_logs FOR SELECT
 USING (is_admin());
 
+-- ==============================================================================
+-- 13. Grants (the first lock: who may touch which table at all)
+-- ==============================================================================
+-- Take back everything first, because some Supabase projects grant it automatically.
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC, anon, authenticated;
 
+-- Server: full access. It needs the sequence and generate_sos_id() for SOS IDs.
+GRANT USAGE ON SCHEMA public TO service_role, authenticated;
+GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;
+GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO service_role;
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO service_role;
+
+-- Logged-in users: read only the three tables the browser reads directly.
+-- Which rows they see is decided by the policies above.
+GRANT SELECT ON profiles, sos_requests, sms_logs TO authenticated;
+
+-- The policies above call these two, so logged-in users must be able to run them.
+GRANT EXECUTE ON FUNCTION is_admin(), is_responder() TO authenticated;
+
+-- Visitors (anon): nothing. Public data reaches them through our API.

@@ -57,7 +57,7 @@ function getCustomDemoCitizen() {
       id: '00000000-0000-0000-0000-000000000099',
       email: process.env.DEMO_CITIZEN_EMAIL,
       full_name: process.env.DEMO_CITIZEN_NAME || 'Demo Citizen',
-      phone: process.env.DEMO_CITIZEN_PHONE ? `+91-${process.env.DEMO_CITIZEN_PHONE.replace(/\D/g, '').slice(-10)}` : '+91-9876543210',
+      phone: process.env.DEMO_CITIZEN_PHONE ? `+91-${process.env.DEMO_CITIZEN_PHONE.replace(/\D/g, '').slice(-10)}` : null,
       role: 'citizen',
       agency_name: null,
       phone_verified: true,
@@ -67,6 +67,11 @@ function getCustomDemoCitizen() {
   }
   return null;
 }
+
+const CANNOT_CHECK = {
+  error: 'Service Unavailable',
+  message: 'Could not check your login right now. Please try again.'
+};
 
 /**
  * Authentication Middleware
@@ -119,28 +124,42 @@ export const requireAuth = async (req, res, next) => {
       });
     }
 
-    const { data: { user }, error } = await supabase.auth.getUser(token);
-    if (error || !user) {
+    const { data, error } = await supabase.auth.getUser(token);
+    // A 4xx answer means Supabase looked at the token and refused it. Anything else
+    // means we could not check it, which must not log the user out (503, not 401).
+    const tokenRefused = error && error.status >= 400 && error.status < 500 && error.status !== 429;
+    if (tokenRefused || (!error && !data?.user)) {
       return res.status(401).json({
         error: 'Unauthorized',
-        message: error ? error.message : 'Invalid or expired token'
+        message: 'Invalid or expired token'
       });
     }
+    if (error) {
+      console.error('[Auth] Could not verify a token:', error.name, error.status);
+      return res.status(503).json(CANNOT_CHECK);
+    }
+    const { user } = data;
 
-    // Query profiles table for operational role and metadata
-    const { data: profile } = await supabase
+    // The role comes from the profiles table only, never from anything the browser sends
+    const { data: profile, error: profileError } = await supabase
       .from('profiles')
       .select('*')
       .eq('id', user.id)
-      .single();
+      .maybeSingle();
+
+    if (profileError) {
+      console.error('[Auth] Could not read a profile:', profileError.code, profileError.message);
+      return res.status(503).json(CANNOT_CHECK);
+    }
+    if (!profile) {
+      return res.status(403).json({
+        error: 'Forbidden',
+        message: 'This account has no ResQ profile. Please contact an administrator.'
+      });
+    }
 
     req.user = user;
-    req.profile = profile || {
-      id: user.id,
-      email: user.email,
-      role: 'citizen',
-      full_name: user.user_metadata?.full_name || user.email.split('@')[0],
-    };
+    req.profile = profile;
 
     next();
   } catch (err) {

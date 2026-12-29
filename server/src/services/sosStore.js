@@ -197,7 +197,7 @@ export const createSOSRequest = async ({
     id,
     citizen_id: citizen_id || '00000000-0000-0000-0000-000000000001',
     citizen_name: citizen_name || 'Resident Citizen',
-    citizen_phone: citizen_phone !== undefined ? citizen_phone : '+91 98490 00000',
+    citizen_phone: citizen_phone || '', // empty when unknown; the column does not allow NULL
     citizen_email: citizen_email || 'citizen@resq.gov.in',
     priority: priority || 'high',
     status: 'WAITING',
@@ -231,7 +231,7 @@ export const createSOSRequest = async ({
 
   // Attempt database sync (non-blocking)
   try {
-    await supabase.from('sos_requests').insert({
+    const { error } = await supabase.from('sos_requests').insert({
       id: sosRecord.id,
       citizen_id: sosRecord.citizen_id,
       citizen_name: sosRecord.citizen_name,
@@ -248,8 +248,10 @@ export const createSOSRequest = async ({
       photo_url: sosRecord.photo_url,
       created_at: now,
     });
+    // The SOS stays in memory either way, so log the failure instead of rejecting it
+    if (error) console.error(`[SOS] ${id} was not saved to the database:`, error.code, error.message);
   } catch (err) {
-    // Non-blocking in demo mode
+    console.error(`[SOS] ${id} was not saved to the database:`, err.message);
   }
 
   return {

@@ -8,6 +8,7 @@
  * 5. Database migration idempotency (003_sms_support.sql via pg-mem)
  */
 
+import './offline-env.js'; // must stay first: no live database in tests
 import assert from 'assert';
 import fs from 'fs';
 import path from 'path';

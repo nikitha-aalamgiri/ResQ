@@ -58,7 +58,7 @@ import {
 } from './services/adminStore.js';
 import { supabase } from './config/supabase.js';
 import { notifySosEvent, getSmsLogsBySosId } from './services/smsNotifications.js';
-import { getDevSmsPreviews, normalizeIndianPhone } from './services/sms.js';
+import { getDevSmsPreviews, normalizeIndianPhone, pickContactPhone } from './services/sms.js';
 import { getOfflineBundle, computeBundleEtag } from './services/offlineBundle.js';
 
 dotenv.config();
@@ -74,6 +74,7 @@ const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
 app.use(cors({
   origin: [CLIENT_ORIGIN, 'http://localhost:5173', 'http://127.0.0.1:5173'],
   credentials: true,
+  exposedHeaders: ['ETag'], // the offline sync reads it, also when the API is on another port
 }));
 app.use(express.json({ limit: '15mb' }));
 
@@ -284,21 +285,28 @@ app.get('/api/me', requireAuth, (req, res) => {
     phone_verified: req.profile.phone_verified ?? false,
     sms_enabled: req.profile.sms_enabled ?? true,
     agency_name: req.profile.agency_name || null,
+    is_available: req.profile.is_available,
+    language: req.profile.language,
   });
 });
+
+// True when no real database is configured (demo-only setup)
+const isMockDatabase = () => {
+  const url = process.env.SUPABASE_URL;
+  return !url || url.includes('127.0.0.1') || url.includes('localhost') || url.includes('your-project-id');
+};
 
 // 6b. Update Profile Language (Requirement 4: Save choice in profiles.language)
 app.patch('/api/me/language', requireAuth, async (req, res) => {
   try {
     const { language } = req.body;
     if (language && ['en', 'te', 'hi'].includes(language)) {
-      if (req.profile) {
-        req.profile.language = language;
-      }
-      try {
-        await supabase.from('profiles').update({ language }).eq('id', req.user.id);
-      } catch (err) {
-        // Non-blocking fallback
+      if (!isMockDatabase()) {
+        const { error } = await supabase.from('profiles').update({ language }).eq('id', req.user.id);
+        if (error) {
+          console.error('[Profile] Language not saved:', error.code, error.message);
+          return res.status(503).json({ error: 'Service Unavailable', message: 'Language preference was not saved' });
+        }
       }
       return res.json({ success: true, language, message: `Profile language updated to ${language}` });
     }
@@ -338,24 +346,19 @@ app.patch('/api/me/profile', requireAuth, async (req, res) => {
       updates.sms_enabled = Boolean(sms_enabled);
     }
 
-    if (req.profile) {
-      Object.assign(req.profile, updates);
+    if (!isMockDatabase()) {
+      const { error } = await supabase
+        .from('profiles')
+        .update({ ...updates, updated_at: new Date().toISOString() })
+        .eq('id', req.user.id);
+      if (error) {
+        console.error('[Profile] Not saved:', error.code, error.message);
+        return res.status(503).json({ error: 'Service Unavailable', message: 'Your profile was not saved. Please try again.' });
+      }
     }
 
-    try {
-      const isMockUrl = !process.env.SUPABASE_URL ||
-        process.env.SUPABASE_URL.includes('127.0.0.1') ||
-        process.env.SUPABASE_URL.includes('localhost') ||
-        process.env.SUPABASE_URL.includes('your-project-id');
-
-      if (!isMockUrl) {
-        await supabase
-          .from('profiles')
-          .update({ ...updates, updated_at: new Date().toISOString() })
-          .eq('id', req.user.id);
-      }
-    } catch (e) {
-      // Non-blocking in demo mode
+    if (req.profile) {
+      Object.assign(req.profile, updates);
     }
 
     return res.json({
@@ -442,6 +445,8 @@ const sosSchema = z.object({
   landmark: z.string().optional().nullable(),
   special_needs: z.string().optional().nullable(),
   photo: z.string().optional().nullable(),
+  // A bad phone number must never get an SOS rejected, so it is dropped instead
+  phone: z.string().max(30).optional().nullable().catch(undefined),
 });
 
 // 10. Submit SOS Request (Zod validation, priority calculation, WAITING status, FQ sequence ID, status log)
@@ -468,7 +473,8 @@ app.post('/api/sos', requireAuth, async (req, res) => {
       address,
       landmark,
       special_needs,
-      photo
+      photo,
+      phone
     } = parseResult.data;
 
     // Assess flood risk at coordinates using Turf
@@ -486,7 +492,7 @@ app.post('/api/sos', requireAuth, async (req, res) => {
     const sos = await createSOSRequest({
       citizen_id: req.user.id,
       citizen_name: req.profile?.full_name || req.user.email?.split('@')[0] || 'Resident Citizen',
-      citizen_phone: req.profile?.phone || '+91 98490 00000',
+      citizen_phone: pickContactPhone(phone, req.profile?.phone),
       citizen_email: req.user.email,
       priority,
       emergency_type: type,

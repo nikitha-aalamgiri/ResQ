@@ -845,10 +845,14 @@ export const AdminDispatchPage = () => {
               </div>
               <div className="py-2 flex justify-between">
                 <span className="text-muted-text font-medium">Contact Phone:</span>
-                <a href={`tel:${viewingIncident.citizen_phone}`} className="text-teal-deep font-mono hover:underline flex items-center gap-1">
-                  <Phone className="w-3 h-3" />
-                  {viewingIncident.citizen_phone || '+91 98490 00000'}
-                </a>
+                {viewingIncident.citizen_phone ? (
+                  <a href={`tel:${viewingIncident.citizen_phone}`} className="text-teal-deep font-mono hover:underline flex items-center gap-1">
+                    <Phone className="w-3 h-3" />
+                    {viewingIncident.citizen_phone}
+                  </a>
+                ) : (
+                  <span className="text-muted-text">No phone given</span>
+                )}
               </div>
               <div className="py-2 flex justify-between">
                 <span className="text-muted-text font-medium">Location Address:</span>

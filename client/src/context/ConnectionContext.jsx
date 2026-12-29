@@ -1,6 +1,8 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { getLastSync, setLastSync } from '../offline/db';
 import { syncAll } from '../offline/syncService';
+import { API_BASE_URL, authFetch } from '../lib/api';
+import { useAuth } from './AuthContext';
 
 const ConnectionContext = createContext(null);
 
@@ -12,6 +14,9 @@ export const ConnectionProvider = ({ children }) => {
   const [lastSyncAt, setLastSyncAt] = useState(null);
   const [syncState, setSyncState] = useState('idle'); // 'idle' | 'syncing' | 'synced' | 'error'
   const isSyncingRef = useRef(false);
+  const { user } = useAuth();
+  const userId = user?.id ?? null;
+  const userIdRef = useRef(null);
 
   // Initialize lastSyncAt from IndexedDB
   useEffect(() => {
@@ -39,7 +44,7 @@ export const ConnectionProvider = ({ children }) => {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 3000);
 
-      const res = await fetch('/api/health', {
+      const res = await fetch(`${API_BASE_URL}/health`, {
         method: 'GET',
         cache: 'no-store',
         signal: controller.signal,
@@ -65,13 +70,20 @@ export const ConnectionProvider = ({ children }) => {
    * Triggers synchronization of emergency datasets
    */
   const syncNow = useCallback(async (options = {}) => {
-    if (isSyncingRef.current) return;
+    // The bundle needs a login, so there is nothing to sync before that
+    if (!userIdRef.current || isSyncingRef.current) return;
     isSyncingRef.current = true;
-    setSyncState('syncing');
+    let previous = 'idle';
+    setSyncState((state) => {
+      previous = state;
+      return 'syncing';
+    });
 
     try {
-      const result = await syncAll(options);
-      if (result && result.success) {
+      const result = await syncAll({ ...options, fetcher: authFetch });
+      if (result?.skipped) {
+        setSyncState(previous); // another tab is doing it
+      } else if (result?.success) {
         const now = result.lastSync || new Date().toISOString();
         setLastSyncAt(now);
         setSyncState('synced');
@@ -85,6 +97,15 @@ export const ConnectionProvider = ({ children }) => {
       isSyncingRef.current = false;
     }
   }, []);
+
+  // Sync after sign-in, and forget the result of the previous account
+  useEffect(() => {
+    userIdRef.current = userId;
+    setSyncState('idle');
+    if (userId) {
+      syncNow();
+    }
+  }, [userId, syncNow]);
 
   // Monitor network events and interval checks
   useEffect(() => {

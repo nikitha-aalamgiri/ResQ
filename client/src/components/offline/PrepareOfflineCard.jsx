@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useConnection } from '../../context/ConnectionContext';
 import { useLang } from '../../context/LangContext';
 import { syncAll } from '../../offline/syncService';
+import { authFetch } from '../../lib/api';
 import { setLastKnownLocation, getLastSync } from '../../offline/db';
 import { formatSyncTime } from '../../offline/freshness';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, Button } from '../ui';
@@ -29,7 +30,7 @@ const CHECKLIST_ITEMS = [
 ];
 
 export const PrepareOfflineCard = ({ className = '' }) => {
-  const { online, lastSyncAt, setLastSyncAt } = useConnection();
+  const { online, lastSyncAt, setLastSyncAt, setSyncState } = useConnection();
   const { t, lang } = useLang();
 
   const [status, setStatus] = useState('idle'); // 'idle' | 'preparing' | 'ready' | 'error'
@@ -80,6 +81,7 @@ export const PrepareOfflineCard = ({ className = '' }) => {
       const result = await syncAll({
         lat: userLat,
         lng: userLng,
+        fetcher: authFetch,
         onProgress: (cat, stepStatus) => {
           setActiveStep(cat);
           if (stepStatus === 'done') {
@@ -96,12 +98,15 @@ export const PrepareOfflineCard = ({ className = '' }) => {
         const now = result.lastSync || new Date().toISOString();
         setPersistedSyncTime(now);
         setLastSyncAt(now);
+        setSyncState('synced');
         setStatus('ready');
       } else {
+        if (!result.skipped) setSyncState('error');
         setStatus('error');
         setErrorMessage(result.error || t('offline.syncFailed'));
       }
     } catch (err) {
+      setSyncState('error');
       setStatus('error');
       setErrorMessage(err.message || t('offline.syncFailed'));
     } finally {

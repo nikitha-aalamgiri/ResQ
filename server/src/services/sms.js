@@ -231,3 +231,21 @@ export function getDevSmsPreviews(sosId) {
 export function clearDevSmsPreviews() {
   smsPreviewMap.clear();
 }
+
+/**
+ * Picks the number a rescuer should call: the first candidate that looks like a phone
+ * number. Returns '' when there is none. A number is never made up.
+ */
+export function pickContactPhone(...candidates) {
+  for (const candidate of candidates) {
+    const raw = String(candidate || '').trim();
+    if (!raw) continue;
+    try {
+      return `+91-${normalizeIndianPhone(raw).slice(2)}`;
+    } catch {
+      // Not an Indian mobile number. Keep a landline or foreign number as typed.
+      if (/^\+?[\d\s().-]{6,20}$/.test(raw) && raw.replace(/\D/g, '').length >= 6) return raw;
+    }
+  }
+  return '';
+}

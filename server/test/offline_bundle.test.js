@@ -1,3 +1,4 @@
+import './offline-env.js'; // must stay first: no live database in tests
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { getOfflineBundle, computeBundleEtag } from '../src/services/offlineBundle.js';

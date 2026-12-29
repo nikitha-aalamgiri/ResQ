@@ -294,9 +294,13 @@ export const IncidentDetailsPage = () => {
             </div>
             <p className="text-[11px] text-muted-text mt-0.5">
               Citizen: <span className="text-navy-ink font-semibold">{incident.citizen_name}</span> •{' '}
-              <a href={`tel:${incident.citizen_phone}`} className="text-teal-deep hover:underline">
-                {incident.citizen_phone}
-              </a>
+              {incident.citizen_phone ? (
+                <a href={`tel:${incident.citizen_phone}`} className="text-teal-deep hover:underline">
+                  {incident.citizen_phone}
+                </a>
+              ) : (
+                'No phone given'
+              )}
             </p>
           </div>
         </div>

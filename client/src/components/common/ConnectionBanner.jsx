@@ -97,7 +97,32 @@ export const ConnectionBanner = ({ variant = 'citizen', className = '' }) => {
     );
   }
 
-  // 3. Online & Data Synchronized (Quiet Green Chip / Bar)
+  // 3. Online, but the data is not known to be up to date
+  if (syncState !== 'synced') {
+    const failed = syncState === 'error';
+    const tone = failed
+      ? 'bg-[#FEF6EE] border-[#F9DBAF] text-[#B54708]'
+      : 'bg-[#F4FBF7] border-[#D8F0E2] text-[#3B7A57]';
+    return (
+      <div
+        className={`flex items-center gap-1.5 font-medium ${tone} ${
+          variant === 'compact' ? 'px-2.5 py-1 rounded border text-xs' : 'px-4 py-1 border-b text-[11px]'
+        } ${className}`}
+        role="status"
+        aria-live="polite"
+      >
+        {failed ? <AlertTriangle className="w-3.5 h-3.5 shrink-0" /> : <Wifi className="w-3.5 h-3.5 shrink-0" />}
+        <span>{t(failed ? 'offline.onlineSyncFailed' : 'offline.online')}</span>
+        {failed && (
+          <button onClick={handleRetry} disabled={isRetrying} className="ml-1 underline">
+            {isRetrying ? '...' : t('offline.retry')}
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  // 4. Online & Data Synchronized (Quiet Green Chip / Bar)
   if (variant === 'compact') {
     return (
       <div

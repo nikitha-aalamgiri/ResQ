@@ -103,6 +103,8 @@ export const translations = {
 
     // 3. Authentication
     auth: {
+      inDangerCall112: 'In danger now? Call 112',
+      checkEmail: 'Check your email and open the confirmation link, then sign in. If you already have an account, just sign in.',
       signIn: 'Sign In',
       register: 'Register',
       createAccount: 'Create New Account',
@@ -135,7 +137,6 @@ export const translations = {
       alreadyHaveAccount: 'Already have an account?',
       dontHaveAccount: 'Don\'t have an account?',
       needAssistance: 'Need Emergency Assistance Immediately?',
-      skipToSos: 'Emergency SOS does not require login · Skip to SOS',
       rememberMe: 'Remember this device',
       forgotPassword: 'Forgot password?',
       loginSuccess: 'Signed in successfully.',
@@ -293,6 +294,9 @@ export const translations = {
 
     // 8. SOS
     sos: {
+      contactPhone: 'Contact phone number',
+      contactPhoneMissing: 'Add a number so rescuers can call you. Your SOS will be sent even if you leave this empty.',
+      contactPhoneCheck: 'Check this number: it does not look like a 10-digit Indian mobile number. Your SOS will still be sent.',
       sendSosTitle: 'Emergency SOS Distress Dispatch',
       sendSosSubtitle: 'Direct telemetry broadcast to SDRF boat operators and disaster command center',
       step1Type: 'Emergency Type',
@@ -552,6 +556,7 @@ export const translations = {
     reliefSupport: 'Relief Support Available',
     viewFullAlert: 'View Full Advisory',
     offline: {
+      onlineSyncFailed: 'Online - sync failed',
       online: 'Online',
       onlineSynchronized: 'Online - data synchronized',
       offlineMode: 'OFFLINE MODE',
@@ -728,6 +733,8 @@ export const translations = {
 
     // 3. Authentication
     auth: {
+      inDangerCall112: 'ప్రమాదంలో ఉన్నారా? 112కి కాల్ చేయండి',
+      checkEmail: 'మీ ఇమెయిల్ చూసి నిర్ధారణ లింక్‌ను తెరవండి, తర్వాత సైన్ ఇన్ చేయండి. మీకు ఇప్పటికే ఖాతా ఉంటే, నేరుగా సైన్ ఇన్ చేయండి.',
       signIn: 'లాగిన్ చేయండి',
       register: 'నమోదు చేసుకోండి',
       createAccount: 'కొత్త ఖాతా సృష్టించండి',
@@ -760,7 +767,6 @@ export const translations = {
       alreadyHaveAccount: 'ఇప్పటికే ఖాతా ఉందా?',
       dontHaveAccount: 'ఖాతా లేదా?',
       needAssistance: 'తక్షణ ప్రాణరక్షణ అత్యవసర సహాయం కావాలా?',
-      skipToSos: 'ఎస్ఓఎస్ కోసం లాగిన్ అవసరం లేదు · నేరుగా ఎస్ఓఎస్ పంపండి',
       rememberMe: 'నన్ను గుర్తుంచుకోండి',
       forgotPassword: 'పాస్‌వర్డ్ మర్చిపోయారా?',
       loginSuccess: 'విజయవంతంగా లాగిన్ అయ్యారు.',
@@ -918,6 +924,9 @@ export const translations = {
 
     // 8. SOS
     sos: {
+      contactPhone: 'సంప్రదించవలసిన ఫోన్ నంబర్',
+      contactPhoneMissing: 'రక్షకులు మీకు కాల్ చేయడానికి నంబర్ ఇవ్వండి. ఖాళీగా ఉంచినా మీ SOS పంపబడుతుంది.',
+      contactPhoneCheck: 'ఈ నంబర్‌ను సరిచూడండి: ఇది 10 అంకెల భారతీయ మొబైల్ నంబర్‌లా లేదు. మీ SOS అయినా పంపబడుతుంది.',
       sendSosTitle: 'అత్యవసర ఎస్ఓఎస్ సహాయం',
       sendSosSubtitle: 'ఎస్డీఆర్ఎఫ్ పడవలు మరియు డిజాస్టర్ కమాండ్ సెంటర్‌కు నేరుగా సిగ్నల్ పంపబడుతుంది',
       step1Type: 'ఆపద రకం',
@@ -1177,6 +1186,7 @@ export const translations = {
     reliefSupport: 'సహాయక నిత్యావసరాలు అందుబాటులో ఉన్నాయి',
     viewFullAlert: 'పూర్తి హెచ్చరికను చూడండి',
     offline: {
+      onlineSyncFailed: 'ఆన్‌లైన్ - సమకాలీకరణ విఫలమైంది',
       online: 'ఆన్‌లైన్',
       onlineSynchronized: 'ఆన్‌లైన్ - డేటా సమకాలీకరించబడింది',
       offlineMode: 'ఆఫ్‌లైన్ మోడ్',
@@ -1353,6 +1363,8 @@ export const translations = {
 
     // 3. Authentication
     auth: {
+      inDangerCall112: 'अभी खतरे में हैं? 112 पर कॉल करें',
+      checkEmail: 'अपना ईमेल देखें और पुष्टि लिंक खोलें, फिर साइन इन करें। यदि आपका खाता पहले से है, तो सीधे साइन इन करें।',
       signIn: 'साइन इन करें',
       register: 'पंजीकरण करें',
       createAccount: 'नया खाता बनाएं',
@@ -1385,7 +1397,6 @@ export const translations = {
       alreadyHaveAccount: 'क्या पहले से खाता है?',
       dontHaveAccount: 'खाता नहीं है?',
       needAssistance: 'क्या तत्काल आपातकालीन सहायता की आवश्यकता है?',
-      skipToSos: 'एसओएस के लिए लॉगिन की आवश्यकता नहीं है · सीधे एसओएस भेजें',
       rememberMe: 'मुझे याद रखें',
       forgotPassword: 'पासवर्ड भूल गए?',
       loginSuccess: 'सफलतापूर्वक साइन इन हुआ।',
@@ -1543,6 +1554,9 @@ export const translations = {
 
     // 8. SOS
     sos: {
+      contactPhone: 'संपर्क फ़ोन नंबर',
+      contactPhoneMissing: 'बचाव दल आपको कॉल कर सके, इसके लिए नंबर दें। खाली छोड़ने पर भी आपका SOS भेजा जाएगा।',
+      contactPhoneCheck: 'यह नंबर जाँचें: यह 10 अंकों का भारतीय मोबाइल नंबर नहीं लगता। आपका SOS फिर भी भेजा जाएगा।',
       sendSosTitle: 'आपातकालीन एसओएस बचाव अनुरोध',
       sendSosSubtitle: 'एसडीआरएफ बचाव नौकाओं और आपदा नियंत्रण कक्ष को सीधा प्रसारण',
       step1Type: 'संकट का प्रकार',
@@ -1802,6 +1816,7 @@ export const translations = {
     reliefSupport: 'राहत सामग्री उपलब्ध',
     viewFullAlert: 'पूरी चेतावनी देखें',
     offline: {
+      onlineSyncFailed: 'ऑनलाइन - समन्वय विफल',
       online: 'ऑनलाइन',
       onlineSynchronized: 'ऑनलाइन - डेटा समन्वयित',
       offlineMode: 'ऑफलाइन मोड',

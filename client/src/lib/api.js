@@ -1,44 +1,48 @@
 import { supabase } from './supabase';
 
-const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
+export const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
+
+/** The live Supabase session token, or else the demo drill token. */
+export async function getAuthToken() {
+  try {
+    const { data: { session }, error } = await supabase.auth.getSession();
+    if (error) console.warn('[api] No session token:', error.name);
+    if (session?.access_token) return session.access_token;
+  } catch (err) {
+    console.warn('[api] No session token:', err.message);
+  }
+  return localStorage.getItem('floodwatch_auth_token');
+}
+
+/**
+ * fetch() against the ResQ API with the login token attached. Returns the raw Response.
+ */
+export async function authFetch(endpoint, options = {}) {
+  const url = endpoint.startsWith('http') ? endpoint : `${API_BASE_URL}${endpoint.startsWith('/') ? '' : '/'}${endpoint}`;
+  const token = await getAuthToken();
+
+  const response = await fetch(url, {
+    ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...options.headers,
+    },
+  });
+
+  // AuthContext checks the login again, and logs out only if the server confirms the 401
+  if (response.status === 401 && token) {
+    window.dispatchEvent(new Event('resq:unauthorized'));
+  }
+  return response;
+}
 
 /**
  * Universal API Fetch Client
  * Automatically attaches Supabase session Bearer token or demo drill token.
  */
 export async function apiFetch(endpoint, options = {}) {
-  const url = endpoint.startsWith('http') ? endpoint : `${API_BASE_URL}${endpoint.startsWith('/') ? '' : '/'}${endpoint}`;
-
-  // 1. Resolve token from active Supabase session or localStorage demo session
-  let token = null;
-  
-  try {
-    const { data: { session } } = await supabase.auth.getSession();
-    if (session?.access_token) {
-      token = session.access_token;
-    }
-  } catch (err) {
-    // Supabase auth getSession fallback
-  }
-
-  // Check demo session token in localStorage
-  if (!token) {
-    const demoToken = localStorage.getItem('floodwatch_auth_token');
-    if (demoToken) {
-      token = demoToken;
-    }
-  }
-
-  const headers = {
-    'Content-Type': 'application/json',
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    ...options.headers,
-  };
-
-  const response = await fetch(url, {
-    ...options,
-    headers,
-  });
+  const response = await authFetch(endpoint, options);
 
   // Automatically parse JSON if possible
   const contentType = response.headers.get('content-type');

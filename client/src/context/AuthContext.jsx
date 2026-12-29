@@ -1,6 +1,14 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import { supabase } from '../lib/supabase';
 import { clearUserSessionData } from '../offline/db';
+import { API_BASE_URL, getAuthToken } from '../lib/api';
+import {
+  checkSession,
+  fetchMe,
+  readVerifiedProfile,
+  saveVerifiedProfile,
+  clearVerifiedProfile,
+} from '../lib/session';
 
 const AuthContext = createContext(null);
 
@@ -35,98 +43,168 @@ export const DEMO_USERS = {
   }
 };
 
+const DEMO_TOKENS = [...Object.values(DEMO_USERS).map((d) => d.token), 'demo-token-citizen-custom'];
+
+const fetchProfile = (token) => fetchMe({ url: `${API_BASE_URL}/me`, token });
+
+/** The demo profile if a demo login is active. Also removes old fake local accounts. */
+function readDemoProfile() {
+  const token = localStorage.getItem('floodwatch_auth_token');
+  if (!token) return null;
+  if (DEMO_TOKENS.includes(token)) {
+    try {
+      const profile = JSON.parse(localStorage.getItem('floodwatch_auth_profile'));
+      if (profile?.role) return profile;
+    } catch {
+      // Broken entry: remove it below
+    }
+  }
+  clearDemoLogin();
+  return null;
+}
+
+function clearDemoLogin() {
+  localStorage.removeItem('floodwatch_auth_token');
+  localStorage.removeItem('floodwatch_auth_profile');
+}
+
+const supabaseStorageKeys = () => Object.keys(localStorage).filter((key) => /^sb-.+-auth-token$/.test(key));
+
+/** Signs out of Supabase. The saved login is removed even when there is no internet. */
+async function endSupabaseSession(options) {
+  try {
+    const { error } = await supabase.auth.signOut(options);
+    if (error) throw error;
+  } catch (err) {
+    console.warn('[AuthContext] Sign-out did not reach the server:', err.name);
+    supabaseStorageKeys().forEach((key) => localStorage.removeItem(key));
+  }
+}
+
+function friendlyAuthError(error) {
+  if (error.name === 'AuthRetryableFetchError') {
+    return 'Cannot reach the login service. Check your internet connection and try again.';
+  }
+  if (error.code === 'email_not_confirmed') {
+    return 'Your email is not confirmed yet. Open the link in the confirmation email, then sign in.';
+  }
+  return error.message;
+}
+
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [profile, setProfile] = useState(null);
   const [role, setRole] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [needsCheck, setNeedsCheck] = useState(false); // showing a profile the server has not confirmed now
+
+  const userIdRef = useRef(null);
+  const busyRef = useRef(false); // a sign-in or sign-up is running
+  const changeRef = useRef(0); // bumped on every login change, to drop late answers
+
+  const show = useCallback((next) => {
+    userIdRef.current = next?.id ?? null;
+    setUser(next ? { id: next.id, email: next.email } : null);
+    setProfile(next);
+    setRole(next?.role ?? null);
+  }, []);
+
+  /** Checks the saved Supabase login with the server. */
+  const verify = useCallback(async () => {
+    if (busyRef.current || readDemoProfile()) return;
+    const change = changeRef.current;
+    const result = await checkSession({
+      getSession: () => supabase.auth.getSession(),
+      fetchProfile,
+    });
+    if (change !== changeRef.current) return;
+
+    setNeedsCheck(result.kind === 'offline' || result.kind === 'unconfirmed');
+    if (result.kind === 'confirmed' || result.kind === 'offline') {
+      show(result.profile);
+    } else if (result.kind === 'rejected') {
+      console.warn('[AuthContext] Login rejected:', result.message);
+      show(null);
+      await endSupabaseSession({ scope: 'local' });
+    } else if (result.kind === 'signed_out') {
+      show(null);
+    }
+  }, [show]);
 
   // Initialize session on mount
   useEffect(() => {
-    let mounted = true;
-
-    async function initSession() {
-      // 1. Check local demo session first
-      const savedToken = localStorage.getItem('floodwatch_auth_token');
-      const savedProfile = localStorage.getItem('floodwatch_auth_profile');
-
-      if (savedToken && savedProfile) {
-        try {
-          const parsed = JSON.parse(savedProfile);
-          if (mounted) {
-            setUser({ id: parsed.id, email: parsed.email });
-            setProfile(parsed);
-            setRole(parsed.role);
-            setLoading(false);
-            return;
-          }
-        } catch (e) {
-          localStorage.removeItem('floodwatch_auth_token');
-          localStorage.removeItem('floodwatch_auth_profile');
-        }
+    const demo = readDemoProfile();
+    if (demo) {
+      show(demo);
+      setLoading(false);
+    } else {
+      // Open straight away with the last confirmed profile, then check it
+      const cached = readVerifiedProfile();
+      if (cached && supabaseStorageKeys().length > 0) {
+        show(cached);
+        setLoading(false);
       }
-
-      // 2. Check Supabase session
-      try {
-        const { data: { session } } = await supabase.auth.getSession();
-        if (session?.user && mounted) {
-          setUser(session.user);
-          // Fetch profile row from DB
-          const { data: prof } = await supabase
-            .from('profiles')
-            .select('*')
-            .eq('id', session.user.id)
-            .single();
-
-          const resolvedRole = prof?.role || session.user.user_metadata?.role || 'citizen';
-          setProfile(prof || {
-            id: session.user.id,
-            email: session.user.email,
-            full_name: session.user.user_metadata?.full_name || session.user.email.split('@')[0],
-            role: resolvedRole
-          });
-          setRole(resolvedRole);
-        }
-      } catch (err) {
-        console.warn('[AuthContext] Session init note:', err.message);
-      } finally {
-        if (mounted) setLoading(false);
-      }
+      verify().finally(() => setLoading(false));
     }
 
-    initSession();
-
-    // Listen for Supabase auth state changes
-    const { data: authListener } = supabase.auth.onAuthStateChange(async (event, session) => {
-      if (session?.user) {
-        setUser(session.user);
-        const { data: prof } = await supabase
-          .from('profiles')
-          .select('*')
-          .eq('id', session.user.id)
-          .single();
-
-        const resolvedRole = prof?.role || session.user.user_metadata?.role || 'citizen';
-        setProfile(prof || {
-          id: session.user.id,
-          email: session.user.email,
-          full_name: session.user.user_metadata?.full_name || session.user.email.split('@')[0],
-          role: resolvedRole
-        });
-        setRole(resolvedRole);
-      } else if (!localStorage.getItem('floodwatch_auth_token')) {
-        setUser(null);
-        setProfile(null);
-        setRole(null);
+    // Keep this callback quick: the work is deferred with setTimeout
+    const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
+      if (busyRef.current || localStorage.getItem('floodwatch_auth_token')) return;
+      if (event === 'SIGNED_OUT') {
+        changeRef.current += 1;
+        clearVerifiedProfile();
+        setNeedsCheck(false);
+        show(null);
+      } else if (event === 'SIGNED_IN' && session?.user.id !== userIdRef.current) {
+        setTimeout(verify, 0); // signed in from another tab
       }
-      setLoading(false);
     });
 
+    return () => authListener?.subscription?.unsubscribe?.();
+  }, [show, verify]);
+
+  // Check again when the connection returns, or when an API call was answered with 401
+  useEffect(() => {
+    window.addEventListener('online', verify);
+    window.addEventListener('resq:unauthorized', verify);
+    // The server can come back without the browser ever having been "offline"
+    const timer = needsCheck ? setInterval(verify, 30000) : null;
     return () => {
-      mounted = false;
-      authListener?.subscription?.unsubscribe?.();
+      window.removeEventListener('online', verify);
+      window.removeEventListener('resq:unauthorized', verify);
+      clearInterval(timer);
     };
-  }, []);
+  }, [verify, needsCheck]);
+
+  const startDemo = (demo) => {
+    changeRef.current += 1;
+    localStorage.setItem('floodwatch_auth_token', demo.token);
+    localStorage.setItem('floodwatch_auth_profile', JSON.stringify(demo));
+    clearVerifiedProfile();
+    setNeedsCheck(false);
+    show(demo);
+    // One login at a time, otherwise API calls would carry the other account's token
+    if (supabaseStorageKeys().length > 0) endSupabaseSession({ scope: 'local' });
+  };
+
+  /** Asks the server to confirm a brand new Supabase session. Throws if it will not. */
+  const confirmNewSession = async (session, unreachableMessage) => {
+    const result = await fetchProfile(session.access_token);
+    if (result.kind !== 'confirmed') {
+      await endSupabaseSession({ scope: 'local' });
+      throw new Error(result.kind === 'rejected' ? result.message : unreachableMessage);
+    }
+    return result.profile;
+  };
+
+  const finishSignIn = (confirmed) => {
+    changeRef.current += 1;
+    clearDemoLogin();
+    saveVerifiedProfile(confirmed);
+    setNeedsCheck(false);
+    show(confirmed);
+    return { user: { id: confirmed.id, email: confirmed.email }, profile: confirmed, role: confirmed.role };
+  };
 
   /**
    * Sign In with Email & Password
@@ -134,134 +212,69 @@ export const AuthProvider = ({ children }) => {
    */
   const signIn = async (email, password, portalRole = null) => {
     setLoading(true);
+    busyRef.current = true;
     try {
       const cleanEmail = email.trim().toLowerCase();
+      const wrongPortal = (actual) =>
+        new Error(`Access Denied: Your account role is '${actual}', which cannot log into the ${portalRole} portal.`);
 
       // Check if it's one of the seed demo accounts
-      const matchedDemoKey = Object.keys(DEMO_USERS).find(
-        k => DEMO_USERS[k].email.toLowerCase() === cleanEmail
-      );
-
-      if (matchedDemoKey) {
-        const demo = DEMO_USERS[matchedDemoKey];
-        if (portalRole && demo.role !== portalRole) {
-          throw new Error(`Access Denied: This account has the '${demo.role}' role and cannot log into the ${portalRole} portal.`);
-        }
-        localStorage.setItem('floodwatch_auth_token', demo.token);
-        localStorage.setItem('floodwatch_auth_profile', JSON.stringify(demo));
-        setUser({ id: demo.id, email: demo.email });
-        setProfile(demo);
-        setRole(demo.role);
-        setLoading(false);
+      const demo = Object.values(DEMO_USERS).find((d) => d.email.toLowerCase() === cleanEmail);
+      if (demo) {
+        if (portalRole && demo.role !== portalRole) throw wrongPortal(demo.role);
+        startDemo(demo);
         return { user: { id: demo.id, email: demo.email }, profile: demo, role: demo.role };
       }
 
-      // Try live Supabase Auth
-      const { data, error } = await supabase.auth.signInWithPassword({
-        email: cleanEmail,
-        password,
-      });
+      const { data, error } = await supabase.auth.signInWithPassword({ email: cleanEmail, password });
+      if (error) throw new Error(friendlyAuthError(error));
 
-      if (error) {
-        // If Supabase is not reachable or credentials fail
-        throw error;
+      const confirmed = await confirmNewSession(
+        data.session,
+        'The ResQ server could not be reached to confirm your account. Please try again.'
+      );
+      if (portalRole && confirmed.role !== portalRole) {
+        await endSupabaseSession({ scope: 'local' });
+        throw wrongPortal(confirmed.role);
       }
-
-      const authUser = data.user;
-      let userProfile = null;
-      try {
-        const { data: prof } = await supabase
-          .from('profiles')
-          .select('*')
-          .eq('id', authUser.id)
-          .single();
-        userProfile = prof;
-      } catch (err) {
-        // fallback
-      }
-
-      const resolvedRole = userProfile?.role || authUser.user_metadata?.role || 'citizen';
-
-      if (portalRole && resolvedRole !== portalRole) {
-        await supabase.auth.signOut();
-        throw new Error(`Access Denied: Your account role is '${resolvedRole}', which cannot log into the ${portalRole} portal.`);
-      }
-
-      const finalProfile = userProfile || {
-        id: authUser.id,
-        email: authUser.email,
-        full_name: authUser.user_metadata?.full_name || authUser.email.split('@')[0],
-        role: resolvedRole,
-      };
-
-      setUser(authUser);
-      setProfile(finalProfile);
-      setRole(resolvedRole);
-      return { user: authUser, profile: finalProfile, role: resolvedRole };
+      return finishSignIn(confirmed);
     } finally {
+      busyRef.current = false;
       setLoading(false);
     }
   };
 
   /**
    * Citizen Registration (Citizens Only per Task 3)
+   * Returns { needsConfirmation: true } when the email must be confirmed first.
    */
   const signUp = async (email, password, { full_name, phone = '' }) => {
     setLoading(true);
+    busyRef.current = true;
     try {
       const cleanEmail = email.trim().toLowerCase();
 
       // Check if trying to register an existing demo account
-      const existingDemo = Object.values(DEMO_USERS).find(d => d.email.toLowerCase() === cleanEmail);
-      if (existingDemo) {
+      if (Object.values(DEMO_USERS).some((d) => d.email.toLowerCase() === cleanEmail)) {
         throw new Error('An account with this email address already exists. Please log in.');
       }
 
-      // Supabase Auth Sign Up
+      // No role is sent: the database makes every sign-up a citizen
       const { data, error } = await supabase.auth.signUp({
         email: cleanEmail,
         password,
-        options: {
-          data: {
-            full_name,
-            phone,
-            role: 'citizen', // Citizen only
-          },
-        },
+        options: { data: { full_name, phone } },
       });
+      if (error) throw new Error(friendlyAuthError(error));
+      if (!data.session) return { needsConfirmation: true };
 
-      if (error) {
-        // Fallback for local demo drill if Supabase is offline
-        const localCitizen = {
-          id: `cit-${Date.now()}`,
-          email: cleanEmail,
-          full_name,
-          phone,
-          role: 'citizen',
-          token: `demo-token-citizen-${Date.now()}`
-        };
-        localStorage.setItem('floodwatch_auth_token', localCitizen.token);
-        localStorage.setItem('floodwatch_auth_profile', JSON.stringify(localCitizen));
-        setUser({ id: localCitizen.id, email: localCitizen.email });
-        setProfile(localCitizen);
-        setRole('citizen');
-        return { user: localCitizen, profile: localCitizen, role: 'citizen' };
-      }
-
-      const registeredUser = data.user;
-      const citizenProfile = {
-        id: registeredUser.id,
-        email: cleanEmail,
-        full_name,
-        phone,
-        role: 'citizen',
-      };
-
-      setUser(registeredUser);
-      setProfile(citizenProfile);
-      setRole('citizen');
-      return { user: registeredUser, profile: citizenProfile, role: 'citizen' };
+      const confirmed = await confirmNewSession(
+        data.session,
+        'Your account was created, but the ResQ server could not be reached. Please sign in again shortly.'
+      );
+      return finishSignIn(confirmed);
     } finally {
+      busyRef.current = false;
       setLoading(false);
     }
   };
@@ -271,15 +284,15 @@ export const AuthProvider = ({ children }) => {
    */
   const signOut = async () => {
     setLoading(true);
+    changeRef.current += 1;
     try {
-      localStorage.removeItem('floodwatch_auth_token');
-      localStorage.removeItem('floodwatch_auth_profile');
-      await clearUserSessionData().catch(() => {});
-      await supabase.auth.signOut().catch(() => {});
+      clearDemoLogin();
+      clearVerifiedProfile();
+      await clearUserSessionData().catch((err) => console.warn('[AuthContext] Offline data not cleared:', err.message));
+      await endSupabaseSession();
     } finally {
-      setUser(null);
-      setProfile(null);
-      setRole(null);
+      setNeedsCheck(false);
+      show(null);
       setLoading(false);
     }
   };
@@ -289,13 +302,7 @@ export const AuthProvider = ({ children }) => {
    */
   const loginAsDemo = (demoRole) => {
     const demo = DEMO_USERS[demoRole];
-    if (demo) {
-      localStorage.setItem('floodwatch_auth_token', demo.token);
-      localStorage.setItem('floodwatch_auth_profile', JSON.stringify(demo));
-      setUser({ id: demo.id, email: demo.email });
-      setProfile(demo);
-      setRole(demo.role);
-    }
+    if (demo) startDemo(demo);
   };
 
   /**
@@ -304,7 +311,11 @@ export const AuthProvider = ({ children }) => {
   const updateProfile = (newProfileData) => {
     setProfile((prev) => {
       const updated = { ...prev, ...newProfileData };
-      localStorage.setItem('floodwatch_auth_profile', JSON.stringify(updated));
+      if (localStorage.getItem('floodwatch_auth_token')) {
+        localStorage.setItem('floodwatch_auth_profile', JSON.stringify(updated));
+      } else {
+        saveVerifiedProfile(updated);
+      }
       return updated;
     });
   };
@@ -313,23 +324,12 @@ export const AuthProvider = ({ children }) => {
    * Helper: Refresh profile from server
    */
   const refreshProfile = async () => {
-    try {
-      const token = localStorage.getItem('floodwatch_auth_token');
-      if (!token) return null;
-      const res = await fetch('/api/me', {
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      });
-      if (res.ok) {
-        const data = await res.json();
-        updateProfile(data);
-        return data;
-      }
-    } catch (e) {
-      // Non-blocking
-    }
-    return null;
+    const token = await getAuthToken();
+    if (!token) return null;
+    const result = await fetchProfile(token);
+    if (result.kind !== 'confirmed') return null;
+    updateProfile(result.profile);
+    return result.profile;
   };
 
   const value = {

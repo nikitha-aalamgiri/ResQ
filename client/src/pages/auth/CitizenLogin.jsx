@@ -185,12 +185,12 @@ export const CitizenLogin = () => {
             </p>
           </div>
 
-          {/* Emergency SOS skip link */}
+          {/* Emergency call: the SOS form needs a login, so offer the phone instead */}
           <div className="mt-3 pt-3 border-t border-app-border text-center">
-            <Link to="/citizen/sos" className="text-xs text-[#B42318] font-semibold hover:underline flex items-center justify-center gap-1">
-              <span>{t('auth.skipToSos') || 'Emergency SOS does not require login · Skip to SOS'}</span>
+            <a href="tel:112" className="text-xs text-[#B42318] font-semibold hover:underline flex items-center justify-center gap-1">
+              <span>{t('auth.inDangerCall112')}</span>
               <ArrowRight className="w-3 h-3" />
-            </Link>
+            </a>
           </div>
 
           {/* Cross-Portal Switcher Links */}

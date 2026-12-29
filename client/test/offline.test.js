@@ -213,6 +213,20 @@ describe('ResQ Phase 1 Offline Architecture Test Suite', () => {
       }
     });
 
+    it('reports failure on 401, asks only once, and uses the fetcher it was given', async () => {
+      const asked = [];
+      const result = await syncAll({
+        fetcher: async (path) => {
+          asked.push(path);
+          return { ok: false, status: 401 };
+        },
+      });
+
+      assert.equal(result.success, false);
+      assert.deepEqual(asked, ['/offline/bundle']);
+      assert.equal(await getLastSync(null), null, 'a failed sync must not look synchronized');
+    });
+
     it('populates all IndexedDB categories and timestamps on successful sync', async () => {
       const mockBundle = {
         serverTime: '2026-10-04T09:00:00.000Z',

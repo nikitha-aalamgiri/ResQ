@@ -57,7 +57,8 @@ async function retryWithBackoff(fn, retries = 2, delayMs = 1000) {
   try {
     return await fn();
   } catch (err) {
-    if (retries <= 0) throw err;
+    // A 4xx answer (such as 401) will not change by asking again
+    if (retries <= 0 || (err.status >= 400 && err.status < 500)) throw err;
     await new Promise((r) => setTimeout(r, delayMs));
     return await retryWithBackoff(fn, retries - 1, delayMs * 2);
   }
@@ -70,9 +71,16 @@ async function retryWithBackoff(fn, retries = 2, delayMs = 1000) {
  * @param {Function} [options.onProgress] - callback(category, status, details)
  * @param {number} [options.lat] - user latitude
  * @param {number} [options.lng] - user longitude
+ * @param {Function} [options.fetcher] - (path, init) => Response. The app passes authFetch,
+ *   which adds the login token that /offline/bundle requires.
  * @returns {Promise<Object>} sync result summary
  */
-export async function syncAll({ onProgress = () => {}, lat, lng } = {}) {
+export async function syncAll({
+  onProgress = () => {},
+  lat,
+  lng,
+  fetcher = (path, init) => fetch(`/api${path}`, init),
+} = {}) {
   return await withSyncLock(async () => {
     // 1. Ensure static emergency content exists immediately
     await seedStaticContent(db);
@@ -82,6 +90,7 @@ export async function syncAll({ onProgress = () => {}, lat, lng } = {}) {
     // 2. Fetch offline bundle from backend with retry
     let bundle = null;
     let notModified = false;
+    let etag = null;
 
     try {
       const lastEtag = await getMeta('lastEtag');
@@ -96,7 +105,7 @@ export async function syncAll({ onProgress = () => {}, lat, lng } = {}) {
       }
 
       bundle = await retryWithBackoff(async () => {
-        const response = await fetch(`/api/offline/bundle${queryStr}`, {
+        const response = await fetcher(`/offline/bundle${queryStr}`, {
           method: 'GET',
           headers: {
             ...headers,
@@ -110,13 +119,12 @@ export async function syncAll({ onProgress = () => {}, lat, lng } = {}) {
         }
 
         if (!response.ok) {
-          throw new Error(`Server returned HTTP ${response.status}`);
+          const error = new Error(`Server returned HTTP ${response.status}`);
+          error.status = response.status;
+          throw error;
         }
 
-        const etag = response.headers.get('ETag');
-        if (etag) {
-          await setMeta('lastEtag', etag);
-        }
+        etag = response.headers.get('ETag');
 
         return await response.json();
       });
@@ -234,6 +242,12 @@ export async function syncAll({ onProgress = () => {}, lat, lng } = {}) {
           await setLastSync(null, now);
         }
       );
+
+      // Remember the version only once it is really stored, otherwise a failed write
+      // would be answered with "304 Not Modified" next time
+      if (etag) {
+        await setMeta('lastEtag', etag);
+      }
 
       // Report per-category progress
       onProgress('shelters', 'done', { count: bundle.shelters?.length || 0 });

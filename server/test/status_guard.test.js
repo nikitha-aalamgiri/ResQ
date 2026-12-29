@@ -10,6 +10,7 @@
  * 7. Terminal state guard: RESOLVED incidents cannot be transitioned further.
  */
 
+import './offline-env.js'; // must stay first: no live database in tests
 import assert from 'assert';
 import fs from 'fs';
 import path from 'path';

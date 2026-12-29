@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
+import { useLang } from '../../context/LangContext';
 import { apiFetch } from '../../lib/api';
 import { broadcastSOSEvent } from '../../lib/broadcast';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, Badge, Button, Input, Toast, PhotoPicker } from '../../components/ui';
@@ -112,7 +113,13 @@ const EMERGENCY_TYPES = [
 
 export const SendSOSPage = () => {
   const { user, profile } = useAuth();
+  const { t } = useLang();
   const navigate = useNavigate();
+
+  // Filled from the profile until the user types something else
+  const [typedPhone, setTypedPhone] = useState(null);
+  const phone = typedPhone ?? profile?.phone ?? '';
+  const looksWrong = phone.trim() !== '' && !/^(91|0)?[6-9]\d{9}$/.test(phone.replace(/\D/g, ''));
 
   // 3-Step Stepper: 1: Type, 2: Details, 3: Confirm
   const [step, setStep] = useState(1);
@@ -231,6 +238,7 @@ export const SendSOSPage = () => {
       landmark: landmark || null,
       special_needs: specialNeeds || null,
       photo: photoBase64 || null,
+      phone: phone.trim().slice(0, 30) || null,
     };
 
     const isOfflineMode = !navigator.onLine || localStorage.getItem('resq_simulated_offline') === 'true';
@@ -658,6 +666,28 @@ export const SendSOSPage = () => {
               </div>
             </div>
           )}
+
+          {/* Contact number: asked for, but never required */}
+          <div>
+            <label htmlFor="sos-phone" className="block text-xs font-semibold text-navy-ink uppercase tracking-wider mb-1.5">
+              {t('sos.contactPhone')}
+            </label>
+            <Input
+              id="sos-phone"
+              type="tel"
+              inputMode="tel"
+              value={phone}
+              onChange={(e) => setTypedPhone(e.target.value)}
+              placeholder="+91-9876543210"
+              maxLength={30}
+              className="text-xs font-mono"
+            />
+            {(!phone.trim() || looksWrong) && (
+              <p className="text-xs text-[#B54708] mt-1" role="status">
+                {t(looksWrong ? 'sos.contactPhoneCheck' : 'sos.contactPhoneMissing')}
+              </p>
+            )}
+          </div>
 
           {/* Red Send SOS Button */}
           <div className="space-y-2 pt-2">

@@ -18,6 +18,7 @@ export const CitizenRegister = () => {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [errors, setErrors] = useState({});
   const [serverError, setServerError] = useState('');
+  const [checkEmail, setCheckEmail] = useState(false);
   const [loading, setLoading] = useState(false);
 
   // If already authenticated, redirect
@@ -57,15 +58,19 @@ export const CitizenRegister = () => {
   const handleSubmit = async (e) => {
     e.preventDefault();
     setServerError('');
+    setCheckEmail(false);
     if (!validate()) return;
 
     setLoading(true);
     try {
-      await signUp(email, password, {
-        role: 'citizen',
+      const result = await signUp(email, password, {
         full_name: fullName,
         phone,
       });
+      if (result.needsConfirmation) {
+        setCheckEmail(true);
+        return;
+      }
       navigate('/citizen/dashboard', { replace: true });
     } catch (err) {
       setServerError(err.message || 'Registration failed. Please try again.');
@@ -116,6 +121,12 @@ export const CitizenRegister = () => {
             <div className="p-3 mb-4 rounded-md bg-[#FDF2F2] border border-[#F8D2D0] flex items-start gap-2.5 text-xs text-[#B42318]">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{serverError}</span>
+            </div>
+          )}
+
+          {checkEmail && (
+            <div className="p-3 mb-4 rounded-md bg-[#EDF6F1] border border-[#C3E4D1] text-xs text-[#3B7A57]" role="status">
+              {t('auth.checkEmail')}
             </div>
           )}
 

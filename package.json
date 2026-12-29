@@ -10,6 +10,8 @@
   "scripts": {
     "dev:client": "npm run dev --prefix client",
     "dev:server": "npm run dev --prefix server",
-    "build:client": "npm run build --prefix client"
+    "build:client": "npm run build --prefix client",
+    "test": "npm test --prefix server && npm test --prefix client",
+    "test:live": "npm run test:live --prefix server"
   }
 }

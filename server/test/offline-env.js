@@ -11,10 +11,13 @@ process.env.SUPABASE_ANON_KEY = 'test-only-not-a-real-key';
 process.env.SMS_PROVIDER = 'mock';
 
 // Answer those calls here with a plain error, so the library does not spend
-// seconds retrying a database that is deliberately not there.
+// seconds retrying a database that is deliberately not there. A test that needs a
+// database puts an in-memory one here (see helpers/fakeSupabase.js).
+export const offlineDatabase = { fetch: null };
 const realFetch = globalThis.fetch;
 globalThis.fetch = (input, init) => {
   if (String(input?.url ?? input).startsWith(process.env.SUPABASE_URL)) {
+    if (offlineDatabase.fetch) return offlineDatabase.fetch(input, init);
     return Promise.resolve(
       new Response(JSON.stringify({ message: 'No database in offline tests' }), {
         status: 400,

@@ -120,7 +120,7 @@ export function normalizeLatLng(coord) {
   let lng = null;
 
   if (Array.isArray(coord)) {
-    if (coord.length < 2) return null;
+    if (coord.length < 2 || coord[0] == null || coord[1] == null) return null; // Number(null) is 0
     const first = Number(coord[0]);
     const second = Number(coord[1]);
     // If first is longitude (> 50 for Hyderabad region) and second is latitude (< 40)

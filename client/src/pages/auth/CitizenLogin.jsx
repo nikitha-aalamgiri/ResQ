@@ -3,6 +3,7 @@ import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth, DEMO_USERS } from '../../context/AuthContext';
 import { useLang } from '../../context/LangContext';
 import { Card, Button, Badge } from '../../components/ui';
+import { hasUnsentSOS } from '../../lib/sosQueue';
 import { LanguageSelector } from '../../components/common/LanguageSelector';
 import { AlertCircle, ArrowRight, LifeBuoy, UserCheck } from 'lucide-react';
 
@@ -187,6 +188,11 @@ export const CitizenLogin = () => {
 
           {/* Emergency call: the SOS form needs a login, so offer the phone instead */}
           <div className="mt-3 pt-3 border-t border-app-border text-center">
+            {hasUnsentSOS() && (
+              <p role="alert" className="mb-2 p-2.5 rounded bg-[#FDF2F2] border border-[#B42318] text-xs font-semibold text-[#B42318]">
+                {t('sos.notSentLogin')}
+              </p>
+            )}
             <a href="tel:112" className="text-xs text-[#B42318] font-semibold hover:underline flex items-center justify-center gap-1">
               <span>{t('auth.inDangerCall112')}</span>
               <ArrowRight className="w-3 h-3" />

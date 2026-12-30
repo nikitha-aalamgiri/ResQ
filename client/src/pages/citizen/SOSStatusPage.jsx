@@ -27,7 +27,10 @@ import { MapContainer, Marker, Popup, Polyline } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { ResQTileLayer } from '../../lib/mapConfig';
+import { pinOf } from '../../lib/location';
 import { createSOSIcon, createResponderIcon } from '../../components/map/mapIcons';
+import { Call112Button } from '../../components/common/UnsentSOS';
+import { getStatusLabel } from '../../lib/statusLabels';
 
 export const SOSStatusPage = () => {
   const { id: paramId } = useParams();
@@ -39,6 +42,7 @@ export const SOSStatusPage = () => {
   const [sosData, setSosData] = useState(null);
   const [myRequests, setMyRequests] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [toast, setToast] = useState(null);
   const [latestSmsSentAt, setLatestSmsSentAt] = useState(null);
@@ -51,10 +55,17 @@ export const SOSStatusPage = () => {
         setMyRequests(res.data);
         if (!paramId && res.data.length > 0) {
           setSosId(res.data[0].id);
+        } else if (!paramId) {
+          setLoading(false); // The server answered: there really is no SOS
         }
+        if (!paramId) setLoadError(false);
       }
     } catch (err) {
       console.warn('Could not fetch citizen requests:', err.message);
+      if (!paramId) {
+        setLoadError(true);
+        setLoading(false);
+      }
     }
   };
 
@@ -65,9 +76,12 @@ export const SOSStatusPage = () => {
       const res = await apiFetch(`/sos/${idToFetch}`);
       if (res.success && res.data) {
         setSosData(res.data);
+        setLoadError(false);
       }
     } catch (err) {
       console.error('Error fetching SOS detail:', err.message);
+      // 404 means there is no such SOS. Anything else means we do not know.
+      setLoadError(err.status !== 404);
     } finally {
       setLoading(false);
     }
@@ -99,6 +113,8 @@ export const SOSStatusPage = () => {
     const currentTargetId = paramId || sosId;
     if (currentTargetId) {
       setSosId(currentTargetId);
+      setSosData((shown) => (shown?.id === currentTargetId ? shown : null)); // never show another SOS under this ID
+      setLoading(true);
       fetchSOSDetail(currentTargetId);
       fetchSmsLogs(currentTargetId);
     }
@@ -110,7 +126,7 @@ export const SOSStatusPage = () => {
 
     // Instant cross-window sync
     const unsubscribeBus = onSOSEvent((event) => {
-      if (event.sosId === sosId || event.type === 'SOS_STATUS_CHANGED' || event.type === 'SOS_ASSIGNED') {
+      if (event.sosId === sosId) {
         fetchSOSDetail(sosId);
         fetchSmsLogs(sosId);
         setToast({
@@ -176,6 +192,30 @@ export const SOSStatusPage = () => {
     );
   }
 
+  if (!sosData && loadError) {
+    return (
+      <div role="alert" className="max-w-xl mx-auto p-6 bg-surface border border-app-border rounded-md text-center space-y-4">
+        <AlertTriangle className="w-10 h-10 text-[#B42318] mx-auto" />
+        <p className="text-sm text-navy-ink">{t('sos.loadFailed')}</p>
+        <div className="flex flex-wrap justify-center gap-2">
+          <Call112Button />
+          <Button
+            variant="outline"
+            size="md"
+            icon={RotateCcw}
+            onClick={() => {
+              setLoading(true);
+              fetchCitizenRequests();
+              fetchSOSDetail(paramId || sosId);
+            }}
+          >
+            {t('sos.tryAgainNow')}
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
   if (!sosData && !loading) {
     return (
       <div className="max-w-xl mx-auto p-6 bg-surface border border-app-border rounded-md text-center space-y-4">
@@ -195,20 +235,26 @@ export const SOSStatusPage = () => {
 
   // Determine current timeline status strictly from server status
   const currentStatus = sosData.status?.toUpperCase() || 'WAITING';
-  const isAssigned = ['ACCEPTED', 'ASSIGNED', 'ON_THE_WAY', 'IN_PROGRESS', 'ARRIVED', 'RESCUED', 'RESOLVED', 'CLOSED'].includes(currentStatus);
-  const isArrived = ['ARRIVED', 'RESCUED', 'RESOLVED', 'CLOSED'].includes(currentStatus);
-  const isRescued = ['RESCUED', 'RESOLVED', 'CLOSED'].includes(currentStatus);
+  const isAssigned = ['ACCEPTED', 'ON_THE_WAY', 'ARRIVED', 'RESCUED', 'RESOLVED'].includes(currentStatus);
+  const isArrived = ['ARRIVED', 'RESCUED', 'RESOLVED'].includes(currentStatus);
+  const isRescued = ['RESCUED', 'RESOLVED'].includes(currentStatus);
+  const teamMessage = {
+    ACCEPTED: 'sos.teamAccepted',
+    ON_THE_WAY: 'sos.teamOnTheWay',
+    ARRIVED: 'sos.teamArrived',
+    RESCUED: 'sos.teamDone',
+    RESOLVED: 'sos.teamDone',
+  }[currentStatus];
+  const teamPhone = sosData.responder?.phone;
 
   // Opt-in demo simulation per Step 2 requirement
   const isDemoSim = import.meta.env.VITE_DEMO_SIMULATION === 'true' ||
     (typeof window !== 'undefined' && localStorage.getItem('resq_demo_simulation') === 'true');
 
   // Coordinates
-  const citizenCoords = [sosData.latitude || 17.3750, sosData.longitude || 78.4867];
-  const responderCoords = sosData.responder?.current_coords || [
-    citizenCoords[0] + 0.007,
-    citizenCoords[1] - 0.005,
-  ];
+  const citizenCoords = pinOf(sosData); // null: only a typed address was sent
+  // The app does not know where the team is. Only the demo simulation draws a (labelled) position.
+  const simulatedCoords = citizenCoords && [citizenCoords[0] + 0.007, citizenCoords[1] - 0.005];
 
   return (
     <div className="max-w-xl mx-auto space-y-5 pb-16">
@@ -222,6 +268,12 @@ export const SOSStatusPage = () => {
             onClose={() => setToast(null)}
           />
         </div>
+      )}
+
+      {loadError && (
+        <p role="alert" className="p-3 rounded-md border border-[#F8D2D0] bg-[#FDF2F2] text-xs text-[#B42318] font-semibold">
+          {t('sos.loadFailed')}
+        </p>
       )}
 
       {/* Incident Status Top Bar */}
@@ -282,62 +334,62 @@ export const SOSStatusPage = () => {
                 {t('sos.simulatedPosition') || 'Simulated position (demo)'}
               </Badge>
             )}
-            {isAssigned && (
-              <Badge variant="low" mono size="sm">
-                Distance: {sosData.responder?.distance_km || '1.1'} km away
-              </Badge>
-            )}
           </div>
         </CardHeader>
         <CardContent className="p-0 relative">
-          <div className="h-52 w-full">
-            <MapContainer
-              center={citizenCoords}
-              zoom={14}
-              scrollWheelZoom={false}
-              style={{ height: '100%', width: '100%' }}
-            >
-              <ResQTileLayer />
-              {/* Citizen Marker */}
-              <Marker position={citizenCoords} icon={createSOSIcon(sosData.priority || 'critical')}>
-                <Popup>
-                  <div className="text-xs font-sans">
-                    <p className="font-bold text-navy-ink">Your SOS Position</p>
-                    <p className="text-muted-text text-[11px]">{sosData.address}</p>
-                  </div>
-                </Popup>
-              </Marker>
-
-              {/* Responder Marker if Assigned */}
-              {isAssigned && (
-                <>
-                  <Marker position={responderCoords} icon={createResponderIcon()}>
+          {citizenCoords ? (
+            <>
+              <div className="h-52 w-full">
+                <MapContainer
+                  center={citizenCoords}
+                  zoom={14}
+                  scrollWheelZoom={false}
+                  style={{ height: '100%', width: '100%' }}
+                >
+                  <ResQTileLayer />
+                  {/* Citizen Marker */}
+                  <Marker position={citizenCoords} icon={createSOSIcon(sosData.priority || 'critical')}>
                     <Popup>
                       <div className="text-xs font-sans">
-                        <p className="font-bold text-teal-deep">Assigned Rescue Unit</p>
-                        <p className="text-[11px]">{sosData.responder?.unit || 'NDRF Boat Unit'}</p>
+                        <p className="font-bold text-navy-ink">Your SOS Position</p>
+                        <p className="text-muted-text text-[11px]">{sosData.address}</p>
                       </div>
                     </Popup>
                   </Marker>
-                  <Polyline
-                    positions={[citizenCoords, responderCoords]}
-                    color="#0284C7"
-                    dashArray="5, 8"
-                    weight={2}
-                  />
-                </>
-              )}
-            </MapContainer>
-          </div>
 
-          <div className="p-2.5 bg-surface border-t border-app-border text-[11px] flex items-center justify-between text-muted-text font-mono">
-            <span>Citizen: [{citizenCoords[0].toFixed(4)}, {citizenCoords[1].toFixed(4)}]</span>
-            {isAssigned && (
-              <span className="text-teal-deep font-semibold">
-                ETA: {sosData.responder?.eta_minutes || 12} mins
-              </span>
-            )}
-          </div>
+                  {/* Responder marker: demo simulation only */}
+                  {isDemoSim && isAssigned && (
+                    <>
+                      <Marker position={simulatedCoords} icon={createResponderIcon()}>
+                        <Popup>
+                          <div className="text-xs font-sans">
+                            <p className="font-bold text-teal-deep">Assigned Rescue Unit</p>
+                            <p className="text-[11px]">{t('sos.simulatedPosition')}</p>
+                          </div>
+                        </Popup>
+                      </Marker>
+                      <Polyline
+                        positions={[citizenCoords, simulatedCoords]}
+                        color="#0284C7"
+                        dashArray="5, 8"
+                        weight={2}
+                      />
+                    </>
+                  )}
+                </MapContainer>
+              </div>
+
+              <div className="p-2.5 bg-surface border-t border-app-border text-[11px] flex items-center justify-between text-muted-text font-mono">
+                <span>Citizen: [{citizenCoords[0].toFixed(4)}, {citizenCoords[1].toFixed(4)}]</span>
+              </div>
+            </>
+          ) : (
+            <div role="alert" className="p-4 bg-[#FEF6EE] text-xs text-[#7A2E0E] space-y-3">
+              <p className="text-sm font-bold text-[#B54708]">{t('sos.locationNotConfirmed')}</p>
+              <p>{t('sos.locationRescuersHave', { address: sosData.address })}</p>
+              <Call112Button />
+            </div>
+          )}
         </CardContent>
       </Card>
 
@@ -386,40 +438,42 @@ export const SOSStatusPage = () => {
                   <h4 className="font-bold text-navy-ink text-sm">2. Responder Assigned</h4>
                   {isAssigned && (
                     <Badge variant="teal" size="sm">
-                      {['ON_THE_WAY', 'ARRIVED', 'RESCUED', 'RESOLVED', 'CLOSED'].includes(currentStatus)
-                        ? 'En Route'
-                        : 'Assigned'}
+                      {getStatusLabel(currentStatus, t)}
                     </Badge>
                   )}
                 </div>
 
-                {/* Assigned Card with Team Alpha (Matching Mockup Requirement) */}
+                {/* Assigned Card: only what the server really knows */}
                 {isAssigned ? (
                   <div className="mt-2.5 p-3.5 rounded-md border border-[#C4DCDE] bg-[#F0F7F7] space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-teal-deep text-xs">
-                        Team Alpha is on the way, ETA: {sosData.responder?.eta_minutes || 12} minutes
-                      </span>
-                      <Badge variant="low" size="sm">Active Boat</Badge>
-                    </div>
+                    <p className="font-bold text-teal-deep text-xs">{t(teamMessage)}</p>
                     <div className="text-[11px] text-navy-ink space-y-1 pt-1 border-t border-[#D5E8EA]">
-                      <p><span className="text-muted-text">Battalion:</span> {sosData.responder?.unit || '10th Battalion NDRF'}</p>
-                      <p><span className="text-muted-text">Lead Officer:</span> {sosData.responder?.lead || 'Inspector K. Vikram'}</p>
-                      <p><span className="text-muted-text">Craft:</span> {sosData.responder?.vehicle || 'Zodiac Inflatable Boat'}</p>
+                      {sosData.responder?.unit && (
+                        <p><span className="text-muted-text">Battalion:</span> {sosData.responder.unit}</p>
+                      )}
+                      {sosData.responder?.lead && (
+                        <p><span className="text-muted-text">Lead Officer:</span> {sosData.responder.lead}</p>
+                      )}
                     </div>
                     <div className="pt-1">
-                      <a
-                        href={`tel:${sosData.responder?.phone || '+919440011221'}`}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-teal-deep text-white text-xs font-semibold hover:bg-teal-deep/90 transition-colors"
-                      >
-                        <Phone className="w-3.5 h-3.5" />
-                        Call Unit Commander ({sosData.responder?.phone || '+91 94400 11221'})
-                      </a>
+                      {teamPhone ? (
+                        <a
+                          href={`tel:${teamPhone}`}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-teal-deep text-white text-xs font-semibold hover:bg-teal-deep/90 transition-colors"
+                        >
+                          <Phone className="w-3.5 h-3.5" />
+                          Call Unit Commander ({teamPhone})
+                        </a>
+                      ) : (
+                        <p className="text-[11px] text-muted-text">{t('sos.noResponderPhone')}</p>
+                      )}
                     </div>
                   </div>
                 ) : (
                   <p className="text-xs text-muted-text mt-0.5">
-                    Command center is assigning the closest water rescue boat. Please remain elevated and keep your phone on.
+                    {sosData.assigned_responder_id
+                      ? t('sos.teamAsked')
+                      : 'Your SOS is waiting for a rescue team to accept it. Please remain elevated and keep your phone on.'}
                   </p>
                 )}
               </div>
@@ -484,7 +538,7 @@ export const SOSStatusPage = () => {
             <div className="p-4 border-b border-app-border flex items-center justify-between bg-[#FAF9F6]">
               <div>
                 <h3 className="font-bold text-navy-ink text-sm">My SOS Requests History</h3>
-                <p className="text-[11px] text-muted-text">All distress calls dispatched from this device</p>
+                <p className="text-[11px] text-muted-text">All distress calls sent from your account</p>
               </div>
               <button
                 type="button"
@@ -524,7 +578,7 @@ export const SOSStatusPage = () => {
                       <p className="text-[11px] text-muted-text mt-1">{req.emergency_type} • {req.address}</p>
                       <p className="text-[10px] text-muted-text font-mono">{new Date(req.created_at).toLocaleString()}</p>
                     </div>
-                    <Badge variant={req.status === 'ASSIGNED' ? 'teal' : req.status === 'WAITING' ? 'high' : 'low'} size="sm">
+                    <Badge variant={req.status === 'WAITING' ? 'high' : req.status === 'RESOLVED' ? 'low' : 'teal'} size="sm">
                       {req.status}
                     </Badge>
                   </button>

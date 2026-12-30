@@ -33,7 +33,9 @@ import {
   ToggleRight
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
-import { SOS_INCIDENTS } from '../../data/mockData';
+import { SOSLoadError } from '../../components/common/SOSLoadError';
+import { NoPinNote } from '../../components/common/SOSLocation';
+import { pinOf } from '../../lib/location';
 
 export function NavigateIncidentPage() {
   const { id } = useParams();
@@ -45,6 +47,8 @@ export function NavigateIncidentPage() {
   // Incident State
   const [incident, setIncident] = useState(null);
   const [loadingIncident, setLoadingIncident] = useState(true);
+  const [incidentError, setIncidentError] = useState(null);
+  const [attempt, setAttempt] = useState(0);
 
   // Avoid Flooded Areas Toggle (on = safest, off = shortest)
   const [avoidFloodedAreas, setAvoidFloodedAreas] = useState(true);
@@ -66,26 +70,16 @@ export function NavigateIncidentPage() {
       setLoadingIncident(true);
       try {
         const res = await apiFetch(`/sos/${id}`);
-        if (isMounted && res) {
-          setIncident(res);
+        if (isMounted) {
+          setIncident(res.data);
+          setIncidentError(null);
         }
       } catch (err) {
-        console.warn('[NavigateIncidentPage] Server fetch failed, checking mock data:', err);
-        // Fallback to mock incidents
-        const mock = SOS_INCIDENTS.find((s) => s.id === id) || {
-          id: id || 'FQ1024',
-          type: 'trapped',
-          emergency_type: 'Trapped Civilians',
-          priority: 'critical',
-          status: 'ACCEPTED',
-          latitude: 17.3745,
-          longitude: 78.5135,
-          address: 'Moosarambagh Bridge South Approach',
-          citizen_name: 'M. Arif',
-          people_count: 4,
-          anyone_injured: true,
-        };
-        if (isMounted) setIncident(mock);
+        // Never guess: a wrong place would send the team away from the person in danger
+        if (isMounted) {
+          setIncident(null);
+          setIncidentError(err.message);
+        }
       } finally {
         if (isMounted) setLoadingIncident(false);
       }
@@ -95,22 +89,19 @@ export function NavigateIncidentPage() {
     return () => {
       isMounted = false;
     };
-  }, [id]);
+  }, [id, attempt]);
 
   // 2. Fetch Route when Incident or Toggle Changes
   useEffect(() => {
-    if (!incident) return;
+    if (!pinOf(incident)) return; // no pin, so there is no route to draw
 
     let isMounted = true;
     async function loadRoute() {
       setLoadingRoute(true);
       setError(null);
 
-      const incLat = incident.latitude || incident.lat || 17.3745;
-      const incLng = incident.longitude || incident.lng || 78.5135;
-
       const fromParam = `${responderCoords[0]},${responderCoords[1]}`;
-      const toParam = `${incLat},${incLng}`;
+      const toParam = `${incident.latitude},${incident.longitude}`;
       const modeParam = avoidFloodedAreas ? 'safest' : 'shortest';
 
       try {
@@ -121,6 +112,7 @@ export function NavigateIncidentPage() {
       } catch (err) {
         console.error('[NavigateIncidentPage] Route query failed:', err);
         if (isMounted) {
+          setRouteData(null);
           setError('Failed to fetch real-time OSRM route. Check connectivity.');
         }
       } finally {
@@ -144,8 +136,36 @@ export function NavigateIncidentPage() {
     return ArrowUp;
   };
 
-  const incLat = incident?.latitude || incident?.lat || 17.3745;
-  const incLng = incident?.longitude || incident?.lng || 78.5135;
+  if (!incident) {
+    return (
+      <div className="max-w-xl mx-auto p-6 space-y-4 text-center text-xs text-muted-text">
+        {loadingIncident ? (
+          <p>Loading incident #{id}...</p>
+        ) : (
+          <SOSLoadError error={incidentError || `Incident #${id} not found.`} onRetry={() => setAttempt((n) => n + 1)} />
+        )}
+        <Button variant="outline" size="sm" icon={ChevronLeft} onClick={() => navigate(`/responder/incidents/${id}`)}>
+          Back to Incident
+        </Button>
+      </div>
+    );
+  }
+
+  if (!pinOf(incident)) {
+    return (
+      <div className="max-w-xl mx-auto p-6 space-y-4 text-center text-sm text-navy-ink">
+        <NoPinNote sos={incident} />
+        <p className="font-bold">{incident.address}</p>
+        {incident.landmark && <p>{incident.landmark}</p>}
+        {incident.citizen_phone && (
+          <a href={`tel:${incident.citizen_phone}`} className="block font-mono text-teal-deep underline">{incident.citizen_phone}</a>
+        )}
+        <Button variant="outline" size="sm" icon={ChevronLeft} onClick={() => navigate(`/responder/incidents/${id}`)}>
+          Back to Incident
+        </Button>
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-6xl mx-auto space-y-5 pb-16">
@@ -163,10 +183,10 @@ export function NavigateIncidentPage() {
           <div>
             <div className="flex items-center gap-2">
               <h1 className="text-base sm:text-lg font-bold text-navy-ink font-mono">
-                NAVIGATE TO #{id || 'FQ1024'}
+                NAVIGATE TO #{id}
               </h1>
               <Badge variant={isSafe ? 'low' : 'high'} size="sm">
-                ROUTE: {routeData?.label || (isSafe ? 'SAFE' : 'CAUTION')}
+                ROUTE: {routeData?.label || 'UNKNOWN'}
               </Badge>
               {incident?.priority && (
                 <Badge variant={incident.priority === 'critical' ? 'critical' : 'high'} size="sm">
@@ -188,6 +208,12 @@ export function NavigateIncidentPage() {
           </Link>
         </div>
       </div>
+
+      {error && !loadingRoute && (
+        <p role="alert" className="p-3 rounded-md border border-[#F8D2D0] bg-[#FDF2F2] text-xs text-[#B42318] font-semibold">
+          {error}
+        </p>
+      )}
 
       {/* Main Grid: Left Info Panel (5 cols) & Large Map (7 cols) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
@@ -222,15 +248,15 @@ export function NavigateIncidentPage() {
                   <span className="text-muted-text font-semibold uppercase text-[10px] tracking-wider flex items-center gap-1.5">
                     <Radio className="w-3.5 h-3.5 text-[#B42318]" /> Destination Incident
                   </span>
-                  <Badge variant="critical" size="sm">#{id || 'FQ1024'}</Badge>
+                  <Badge variant="critical" size="sm">#{id}</Badge>
                 </div>
                 <p className="font-bold text-navy-ink text-xs mt-1">
-                  {incident?.address || 'Moosarambagh Bridge South Approach'}
+                  {incident.address}
                 </p>
                 <div className="flex items-center justify-between mt-1 text-[11px]">
                   <span className="text-muted-text">Category: {incident?.emergency_type || incident?.type || 'Distress'}</span>
                   <span className="font-mono font-bold text-navy-ink">
-                    Dist: {routeData ? `${routeData.distance_km || routeData.distance} km` : '2.4 km'}
+                    Dist: {routeData ? `${routeData.distance_km || routeData.distance} km` : '–'}
                   </span>
                 </div>
               </div>
@@ -240,21 +266,21 @@ export function NavigateIncidentPage() {
                 <div>
                   <span className="text-[10px] text-muted-text uppercase tracking-wider block">ETA</span>
                   <span className="font-mono text-sm font-bold text-teal-deep">
-                    {routeData ? `${routeData.duration_min || routeData.eta} min` : '9 min'}
+                    {routeData ? `${routeData.duration_min || routeData.eta} min` : '–'}
                   </span>
                 </div>
 
                 <div>
                   <span className="text-[10px] text-muted-text uppercase tracking-wider block">Distance</span>
                   <span className="font-mono text-sm font-bold text-navy-ink">
-                    {routeData ? `${routeData.distance_km || routeData.distance} km` : '2.4 km'}
+                    {routeData ? `${routeData.distance_km || routeData.distance} km` : '–'}
                   </span>
                 </div>
 
                 <div>
                   <span className="text-[10px] text-muted-text uppercase tracking-wider block">Route Type</span>
                   <span className={`font-mono text-xs font-bold block mt-0.5 ${isSafe ? 'text-[#3B7A57]' : 'text-[#B54708]'}`}>
-                    {routeData?.label || (isSafe ? 'SAFE' : 'CAUTION')}
+                    {routeData?.label || 'UNKNOWN'}
                   </span>
                 </div>
               </div>
@@ -289,7 +315,7 @@ export function NavigateIncidentPage() {
               </div>
 
               {/* Hazards Status Box */}
-              {isSafe ? (
+              {!routeData ? null : isSafe ? (
                 <div className="p-2.5 rounded bg-[#EDF6F1] border border-[#C3E4D1] text-[11px] space-y-1">
                   <div className="flex items-center gap-1.5 font-bold text-[#2F6145]">
                     <Check className="w-3.5 h-3.5" />
@@ -408,8 +434,8 @@ export function NavigateIncidentPage() {
               routeColor="#4F46E5"
               unsafeRoute={routeData?.originalPath || null}
               userLocation={responderCoords}
-              destination={[incLat, incLng]}
-              destinationLabel={`Incident #${id || 'FQ1024'}`}
+              destination={[incident.latitude, incident.longitude]}
+              destinationLabel={`Incident #${id}`}
               layers={{
                 zones: true,
                 shelters: true,

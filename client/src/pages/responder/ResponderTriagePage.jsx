@@ -2,6 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { apiFetch } from '../../lib/api';
+import { SOSLoadError } from '../../components/common/SOSLoadError';
+import { NoPinNote } from '../../components/common/SOSLocation';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, Badge, Button, Input, Toast } from '../../components/ui';
 import {
   Search,
@@ -28,6 +30,7 @@ export const ResponderTriagePage = () => {
 
   const [incidents, setIncidents] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeTab, setActiveTab] = useState('all'); // all, critical, high, medium, resolved
   const [unassignedOnly, setUnassignedOnly] = useState(false);
@@ -38,13 +41,10 @@ export const ResponderTriagePage = () => {
       const res = await apiFetch('/sos');
       if (res.success && res.data) {
         setIncidents(res.data);
+        setLoadError(null);
       }
     } catch (err) {
-      setToast({
-        title: 'Query Error',
-        message: err.message,
-        type: 'critical',
-      });
+      setLoadError(err.message);
     } finally {
       setLoading(false);
     }
@@ -61,7 +61,7 @@ export const ResponderTriagePage = () => {
   const criticalCount = incidents.filter((i) => i.priority === 'critical' && i.status !== 'RESOLVED').length;
   const highCount = incidents.filter((i) => i.priority === 'high' && i.status !== 'RESOLVED').length;
   const mediumCount = incidents.filter((i) => (i.priority === 'medium' || i.priority === 'low') && i.status !== 'RESOLVED').length;
-  const resolvedCount = incidents.filter((i) => i.status === 'RESOLVED' || i.status === 'CLOSED').length;
+  const resolvedCount = incidents.filter((i) => i.status === 'RESOLVED').length;
 
   // Filtered incidents list
   const filteredIncidents = incidents.filter((item) => {
@@ -69,7 +69,7 @@ export const ResponderTriagePage = () => {
     if (activeTab === 'critical' && (item.priority !== 'critical' || item.status === 'RESOLVED')) return false;
     if (activeTab === 'high' && (item.priority !== 'high' || item.status === 'RESOLVED')) return false;
     if (activeTab === 'medium' && (item.priority !== 'medium' && item.priority !== 'low' || item.status === 'RESOLVED')) return false;
-    if (activeTab === 'resolved' && item.status !== 'RESOLVED' && item.status !== 'CLOSED') return false;
+    if (activeTab === 'resolved' && item.status !== 'RESOLVED') return false;
 
     // 2. Unassigned filter
     if (unassignedOnly && item.assigned_responder_id) return false;
@@ -206,9 +206,13 @@ export const ResponderTriagePage = () => {
         </CardContent>
       </Card>
 
+      <SOSLoadError error={loadError} onRetry={fetchIncidents} />
+
       {/* Incidents Rows / List (Requirement 2) */}
       <div className="space-y-3">
-        {filteredIncidents.length === 0 ? (
+        {incidents.length === 0 && (loading || loadError) ? (
+          loading && <p className="text-xs text-muted-text text-center py-6">Loading incidents...</p>
+        ) : filteredIncidents.length === 0 ? (
           <div className="p-8 text-center bg-surface border border-app-border rounded-md text-xs text-muted-text space-y-1">
             <CheckCircle2 className="w-8 h-8 text-[#3B7A57] mx-auto mb-2" />
             <p className="font-semibold text-navy-ink">No matching distress incidents</p>
@@ -290,13 +294,14 @@ export const ResponderTriagePage = () => {
                         <span className="truncate max-w-sm">{inc.address}</span>
                         {inc.landmark && <span className="text-navy-ink font-medium">({inc.landmark})</span>}
                       </p>
+                      <NoPinNote sos={inc} />
                     </div>
                   </div>
 
                   {/* Right: Telemetry & View Action */}
                   <div className="flex sm:flex-col items-center sm:items-end justify-between sm:justify-center gap-2 shrink-0 border-t sm:border-t-0 pt-2 sm:pt-0 border-app-border">
                     <div className="text-right text-[11px] font-mono text-muted-text">
-                      <p className="text-navy-ink font-bold">~{inc.distance_km || '1.2'} km away</p>
+                      {inc.distance_km ? <p className="text-navy-ink font-bold">~{inc.distance_km} km away</p> : null}
                       <p className="text-[10px] text-muted-text flex items-center sm:justify-end gap-1">
                         <Clock className="w-3 h-3" />
                         {new Date(inc.created_at).toLocaleTimeString()}

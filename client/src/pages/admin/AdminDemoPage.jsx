@@ -8,7 +8,6 @@ import {
   Activity,
   Navigation,
   Radio,
-  RotateCcw,
   AlertTriangle,
   Bell,
   Droplets,
@@ -93,12 +92,12 @@ export const AdminDemoPage = () => {
       if (res.success) {
         broadcastSOSEvent({
           type: 'SOS_CREATED',
-          sosId: res.data?.id,
-          priority: res.data?.priority,
+          sosId: res.sos?.id,
+          priority: res.sos?.priority,
         });
         setToast({
           title: t('admin.spawnSos'),
-          message: `Created test drill SOS #${res.data?.id || 'New'}. Status: WAITING.`,
+          message: `Created test drill SOS #${res.sos?.id}. It is a real row in the database, visible to every responder.`,
           type: 'low',
         });
       }
@@ -177,30 +176,6 @@ export const AdminDemoPage = () => {
       setToast({
         title: t('common.error'),
         message: err.message || 'Failed to publish sample alert',
-        type: 'critical',
-      });
-    } finally {
-      setLoadingAction(null);
-    }
-  };
-
-  // 5. Reset demo store back to initial seed data
-  const handleResetStore = async () => {
-    setLoadingAction('reset');
-    try {
-      const res = await apiFetch('/demo/reset', { method: 'POST' });
-      if (res.success) {
-        broadcastSOSEvent({ type: 'DEMO_STORE_RESET' });
-        setToast({
-          title: t('admin.resetDemoStore'),
-          message: 'Demo store restored to initial seed incidents and telemetry state.',
-          type: 'low',
-        });
-      }
-    } catch (err) {
-      setToast({
-        title: t('common.error'),
-        message: err.message || 'Failed to reset demo store',
         type: 'critical',
       });
     } finally {
@@ -371,43 +346,6 @@ export const AdminDemoPage = () => {
           </CardContent>
         </Card>
       </div>
-
-      {/* Control 5: Reset Demo Store (Full-Width Card) */}
-      <Card className="border-app-border bg-[#FAF9F6]">
-        <CardHeader className="py-3.5 border-b border-app-border">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <RotateCcw className="w-4 h-4 text-navy-ink" />
-              <CardTitle className="text-sm text-navy-ink">Reset Demo Drill Data</CardTitle>
-            </div>
-            <Badge variant="low" size="sm">Seed Restore</Badge>
-          </div>
-          <CardDescription className="text-xs">
-            {t('admin.resetWarning')}
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <h4 className="font-semibold text-xs text-navy-ink">
-              Restore initial seed incidents
-            </h4>
-            <p className="text-xs text-muted-text">
-              Resets active in-memory incident queue to default seed state (FQ-1024, FQ-1025). Reverts all simulation test markers cleanly.
-            </p>
-          </div>
-          <Button
-            variant="outline"
-            size="md"
-            icon={RotateCcw}
-            onClick={handleResetStore}
-            loading={loadingAction === 'reset'}
-            disabled={loadingAction !== null}
-            className="shrink-0 font-bold border-app-border bg-white"
-          >
-            {t('admin.resetDemoStore')}
-          </Button>
-        </CardContent>
-      </Card>
     </div>
   );
 };

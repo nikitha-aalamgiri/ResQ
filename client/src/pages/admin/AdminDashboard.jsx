@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { apiFetch } from '../../lib/api';
+import { SOSLoadError } from '../../components/common/SOSLoadError';
 import { onSOSEvent } from '../../lib/broadcast';
 import {
   Card,
@@ -73,6 +74,7 @@ export const AdminDashboard = () => {
 
   // Dynamic Live Stats (Requirement: 5 tinted stat cards updated by Realtime without refresh)
   const [incidents, setIncidents] = useState([]);
+  const [sosError, setSosError] = useState(null);
   const [shelters, setShelters] = useState([]);
   const [loadingStats, setLoadingStats] = useState(true);
 
@@ -123,12 +125,16 @@ export const AdminDashboard = () => {
   const fetchLiveTelemetry = async () => {
     try {
       const [sosRes, shelterRes] = await Promise.all([
-        apiFetch('/sos').catch(() => ({ success: false, data: [] })),
+        apiFetch('/sos').catch((err) => ({ success: false, error: err.message })),
         apiFetch('/shelters').catch(() => ({ success: false, data: [] })),
       ]);
 
       if (sosRes.success && Array.isArray(sosRes.data)) {
         setIncidents(sosRes.data);
+        setSosError(null);
+      } else {
+        // Keep the last good list and say so. Zero SOS must never mean "we could not look".
+        setSosError(sosRes.error || 'No answer from the server.');
       }
       if (shelterRes.success && Array.isArray(shelterRes.data)) {
         setShelters(shelterRes.data);
@@ -171,14 +177,11 @@ export const AdminDashboard = () => {
   }, []);
 
   // Compute 5 Tinted Stat Card Values
-  const activeSOSCount = incidents.filter(
-    (i) => String(i.status).toUpperCase() === 'WAITING' || String(i.status).toUpperCase() === 'OPEN'
-  ).length;
+  const activeSOSCount = incidents.filter((i) => i.status === 'WAITING').length;
 
-  const inProgressCount = incidents.filter((i) => {
-    const s = String(i.status).toUpperCase();
-    return s === 'ACCEPTED' || s === 'ON_THE_WAY' || s === 'ARRIVED' || s === 'RESCUED' || s === 'ASSIGNED';
-  }).length;
+  const inProgressCount = incidents.filter((i) =>
+    ['ACCEPTED', 'ON_THE_WAY', 'ARRIVED', 'RESCUED'].includes(i.status)
+  ).length;
 
   const openSheltersCount = shelters.filter((s) => s.status !== 'full').length || 5;
   const totalSheltersCount = shelters.length || 5;
@@ -420,6 +423,8 @@ export const AdminDashboard = () => {
       </div>
 
       {/* 2. FIVE TINTED STAT CARDS (Requirement: Active SOS, In Progress, Shelters Open, High Risk Zones, Responders Online) */}
+      <SOSLoadError error={sosError} onRetry={fetchLiveTelemetry} />
+
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
         {/* Card 1: Active SOS (Red Tint #FDF2F2) */}
         <div className="p-4 rounded-md border border-[#F8D2D0] bg-[#FDF2F2] flex flex-col justify-between">
@@ -432,7 +437,7 @@ export const AdminDashboard = () => {
           <div className="mt-3">
             <div className="flex items-baseline gap-1.5">
               <span className="text-2xl font-bold font-mono text-[#B42318]">
-                {activeSOSCount}
+                {sosError && incidents.length === 0 ? '–' : activeSOSCount}
               </span>
               <span className="text-xs font-mono text-[#B42318]/80 font-medium">Pending</span>
             </div>
@@ -453,7 +458,7 @@ export const AdminDashboard = () => {
           <div className="mt-3">
             <div className="flex items-baseline gap-1.5">
               <span className="text-2xl font-bold font-mono text-[#B54708]">
-                {inProgressCount}
+                {sosError && incidents.length === 0 ? '–' : inProgressCount}
               </span>
               <span className="text-xs font-mono text-[#B54708]/80 font-medium">Operations</span>
             </div>
@@ -564,6 +569,7 @@ export const AdminDashboard = () => {
                   center={HYDERABAD_CENTER}
                   zoom={12}
                   userLocation={userLocation}
+                  sosList={incidents.filter((i) => i.status !== 'RESOLVED')}
                 />
 
                 {/* Floating Map Controls */}

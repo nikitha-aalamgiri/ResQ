@@ -12,19 +12,25 @@
 
 import './offline-env.js'; // must stay first: no live database in tests
 import assert from 'assert';
-import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
+import { freshDb, addPerson } from './helpers/testDb.js';
+import { createFakeSupabase } from './helpers/fakeSupabase.js';
 import {
-  createSOSRequest,
+  createSOSRequest as saveSOS,
   takeSOS,
   updateSOSStatus,
   getSOSById,
-  resetSOSStore,
 } from '../src/services/sosStore.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+// A real PostgreSQL in memory, with one citizen, two responders and an admin
+const db = await freshDb({ seed: false });
+createFakeSupabase(db).useInThisProcess();
+const citizenId = await addPerson(db, 'citizen');
+const RESPONDER = await addPerson(db, 'responder', { full_name: 'Inspector Vikram' });
+const OTHER_RESPONDER = await addPerson(db, 'responder');
+const ADMIN = await addPerson(db, 'admin');
+
+const createSOSRequest = async (details) =>
+  (await saveSOS({ citizen_id: citizenId, emergency_type: 'trapped', ...details })).data;
 
 let passedCount = 0;
 let failedCount = 0;
@@ -52,13 +58,10 @@ async function runAllTests() {
   console.log('Group 1: 90-Second Invariant (No Automatic Advancement)');
 
   await test('Starts an SOS, sets it to ACCEPTED, and verifies status remains ACCEPTED after 90 seconds (virtual clock)', async () => {
-    resetSOSStore();
-
     // Create SOS (starts in WAITING)
     const created = await createSOSRequest({
-      citizenId: '00000000-0000-0000-0000-000000000001',
-      citizenProfile: { full_name: 'Demo Citizen', phone: '+91-9849033331' },
-      type: 'Trapped by Flood Water',
+      citizen_name: 'Demo Citizen',
+      emergency_type: 'Trapped by Flood Water',
       latitude: 17.3750,
       longitude: 78.4867,
       address: 'Moosarambagh Bridge',
@@ -68,7 +71,7 @@ async function runAllTests() {
     assert.strictEqual(created.status, 'WAITING');
 
     // Assigned responder takes the incident
-    const assignedResponderId = '00000000-0000-0000-0000-000000000010';
+    const assignedResponderId = RESPONDER;
     const takeResult = await takeSOS({
       id: sosId,
       responderId: assignedResponderId,
@@ -112,17 +115,14 @@ async function runAllTests() {
   console.log('\nGroup 2: Visual Marker Movement vs Incident Status');
 
   await test('Moves simulated marker to destination, verifies status does not change', async () => {
-    resetSOSStore();
-
     const created = await createSOSRequest({
-      citizenId: '00000000-0000-0000-0000-000000000001',
-      citizenProfile: { full_name: 'Citizen A' },
-      type: 'Trapped by Flood Water',
+      citizen_name: 'Citizen A',
+      emergency_type: 'Trapped by Flood Water',
       latitude: 17.3750,
       longitude: 78.4867,
     });
     const sosId = created.id;
-    const responderId = '00000000-0000-0000-0000-000000000010';
+    const responderId = RESPONDER;
 
     await takeSOS({
       id: sosId,
@@ -146,17 +146,14 @@ async function runAllTests() {
   console.log('\nGroup 3: Responder-Driven Lifecycle Transitions');
 
   await test('Simulates responder pressing On the way, verifies status = ON_THE_WAY and changed_by = responder', async () => {
-    resetSOSStore();
-
     const created = await createSOSRequest({
-      citizenId: '00000000-0000-0000-0000-000000000001',
-      citizenProfile: { full_name: 'Citizen B' },
-      type: 'Medical Emergency',
+      citizen_name: 'Citizen B',
+      emergency_type: 'Medical Emergency',
       latitude: 17.3750,
       longitude: 78.4867,
     });
     const sosId = created.id;
-    const responderId = '00000000-0000-0000-0000-000000000010';
+    const responderId = RESPONDER;
 
     await takeSOS({
       id: sosId,
@@ -191,18 +188,15 @@ async function runAllTests() {
   console.log('\nGroup 4: Authorization & Identity Enforcement');
 
   await test('Rejects status update from a different responder (NOT_ASSIGNED_RESPONDER)', async () => {
-    resetSOSStore();
-
     const created = await createSOSRequest({
-      citizenId: '00000000-0000-0000-0000-000000000001',
-      citizenProfile: { full_name: 'Citizen C' },
-      type: 'Trapped by Flood Water',
+      citizen_name: 'Citizen C',
+      emergency_type: 'Trapped by Flood Water',
       latitude: 17.3750,
       longitude: 78.4867,
     });
     const sosId = created.id;
-    const assignedResponderId = '00000000-0000-0000-0000-000000000010';
-    const differentResponderId = '00000000-0000-0000-0000-000000000099';
+    const assignedResponderId = RESPONDER;
+    const differentResponderId = OTHER_RESPONDER;
 
     await takeSOS({
       id: sosId,
@@ -229,12 +223,9 @@ async function runAllTests() {
   });
 
   await test('Rejects status update from citizen (UNAUTHORIZED_ROLE / 403)', async () => {
-    resetSOSStore();
-
     const created = await createSOSRequest({
-      citizenId: '00000000-0000-0000-0000-000000000001',
-      citizenProfile: { full_name: 'Citizen D' },
-      type: 'Trapped by Flood Water',
+      citizen_name: 'Citizen D',
+      emergency_type: 'Trapped by Flood Water',
       latitude: 17.3750,
       longitude: 78.4867,
     });
@@ -243,7 +234,7 @@ async function runAllTests() {
     const result = await updateSOSStatus({
       id: sosId,
       nextStatus: 'RESOLVED',
-      responderId: '00000000-0000-0000-0000-000000000001',
+      responderId: citizenId,
       callerRole: 'citizen',
     });
 
@@ -252,17 +243,14 @@ async function runAllTests() {
   });
 
   await test('Rejects admin status update without audited reason (ADMIN_REASON_REQUIRED / 400)', async () => {
-    resetSOSStore();
-
     const created = await createSOSRequest({
-      citizenId: '00000000-0000-0000-0000-000000000001',
-      citizenProfile: { full_name: 'Citizen E' },
-      type: 'Trapped by Flood Water',
+      citizen_name: 'Citizen E',
+      emergency_type: 'Trapped by Flood Water',
       latitude: 17.3750,
       longitude: 78.4867,
     });
     const sosId = created.id;
-    const responderId = '00000000-0000-0000-0000-000000000010';
+    const responderId = RESPONDER;
 
     await takeSOS({
       id: sosId,
@@ -274,7 +262,7 @@ async function runAllTests() {
     const result = await updateSOSStatus({
       id: sosId,
       nextStatus: 'ON_THE_WAY',
-      responderId: 'admin-id',
+      responderId: ADMIN,
       callerRole: 'admin',
       adminReason: '',
     });
@@ -286,7 +274,7 @@ async function runAllTests() {
     const successAdmin = await updateSOSStatus({
       id: sosId,
       nextStatus: 'ON_THE_WAY',
-      responderId: 'admin-id',
+      responderId: ADMIN,
       callerRole: 'admin',
       adminReason: 'SEOC Commander override due to field radio failure',
     });
@@ -300,17 +288,14 @@ async function runAllTests() {
   console.log('\nGroup 5: Strict Sequential Progression & Step-Skipping Rejection');
 
   await test('Verifies that skipping a step (e.g. ACCEPTED -> RESCUED) is rejected by API with INVALID_STATUS_TRANSITION', async () => {
-    resetSOSStore();
-
     const created = await createSOSRequest({
-      citizenId: '00000000-0000-0000-0000-000000000001',
-      citizenProfile: { full_name: 'Citizen F' },
-      type: 'Evacuation Assistance',
+      citizen_name: 'Citizen F',
+      emergency_type: 'Evacuation Assistance',
       latitude: 17.3750,
       longitude: 78.4867,
     });
     const sosId = created.id;
-    const responderId = '00000000-0000-0000-0000-000000000010';
+    const responderId = RESPONDER;
 
     await takeSOS({
       id: sosId,
@@ -337,17 +322,14 @@ async function runAllTests() {
   });
 
   await test('Verifies that backward status regression is rejected (e.g. ON_THE_WAY -> ACCEPTED)', async () => {
-    resetSOSStore();
-
     const created = await createSOSRequest({
-      citizenId: '00000000-0000-0000-0000-000000000001',
-      citizenProfile: { full_name: 'Citizen G' },
-      type: 'Evacuation Assistance',
+      citizen_name: 'Citizen G',
+      emergency_type: 'Evacuation Assistance',
       latitude: 17.3750,
       longitude: 78.4867,
     });
     const sosId = created.id;
-    const responderId = '00000000-0000-0000-0000-000000000010';
+    const responderId = RESPONDER;
 
     await takeSOS({ id: sosId, responderId, responderProfile: { full_name: 'Inspector Vikram' } });
     await updateSOSStatus({ id: sosId, nextStatus: 'ON_THE_WAY', responderId, callerRole: 'responder' });
@@ -365,17 +347,14 @@ async function runAllTests() {
   });
 
   await test('Verifies that transition from RESOLVED is rejected (Incident is closed)', async () => {
-    resetSOSStore();
-
     const created = await createSOSRequest({
-      citizenId: '00000000-0000-0000-0000-000000000001',
-      citizenProfile: { full_name: 'Citizen H' },
-      type: 'Evacuation Assistance',
+      citizen_name: 'Citizen H',
+      emergency_type: 'Evacuation Assistance',
       latitude: 17.3750,
       longitude: 78.4867,
     });
     const sosId = created.id;
-    const responderId = '00000000-0000-0000-0000-000000000010';
+    const responderId = RESPONDER;
 
     // Sequential progression to completion:
     // WAITING -> ACCEPTED -> ON_THE_WAY -> ARRIVED -> RESCUED -> RESOLVED
@@ -405,64 +384,22 @@ async function runAllTests() {
   // --------------------------------------------------------------------------
   console.log('\nGroup 6: PostgreSQL DB Trigger Logic Verification');
 
-  await test('PostgreSQL trigger transition rule validates exact next step and rejects skipped step', () => {
-    // Read 004_status_guard.sql to verify trigger logic matches specification
-    const migrationPath = path.resolve(__dirname, '../../supabase/migrations/004_status_guard.sql');
-    assert.strictEqual(fs.existsSync(migrationPath), true, '004_status_guard.sql must exist');
-    const sql = fs.readFileSync(migrationPath, 'utf8');
-
-    // Validate SQL definitions
-    assert.match(sql, /CREATE OR REPLACE FUNCTION guard_sos_status_transition/i);
-    assert.match(sql, /CREATE TRIGGER trg_guard_sos_status/i);
-    assert.match(sql, /BEFORE UPDATE OF status ON sos_requests/i);
-
-    // Pure simulator of Postgres guard_sos_status_transition logic
-    function evaluatePostgresTrigger(oldStatus, newStatus) {
-      const oldStat = oldStatus.toUpperCase();
-      const newStat = newStatus.toUpperCase();
-
-      if (oldStat === newStat) return 'ALLOWED';
-      if (['RESOLVED', 'CLOSED'].includes(oldStat)) {
-        throw new Error(`INVALID_STATUS_TRANSITION: Incident is already RESOLVED`);
+  await test('The real trigger allows exactly the next step and refuses every other change', async () => {
+    const order = ['WAITING', 'ACCEPTED', 'ON_THE_WAY', 'ARRIVED', 'RESCUED', 'RESOLVED'];
+    for (const [i, from] of order.entries()) {
+      for (const [j, to] of order.entries()) {
+        const { rows } = await db.query(
+          `INSERT INTO sos_requests (citizen_name, citizen_phone, status, emergency_type, latitude, longitude, address)
+           VALUES ('x', '', $1, 'x', 1, 1, 'x') RETURNING id`,
+          [from]
+        );
+        const change = db.query('UPDATE sos_requests SET status = $1 WHERE id = $2', [to, rows[0].id]);
+        if (j === i || j === i + 1) await change;
+        else await assert.rejects(change, /INVALID_STATUS_TRANSITION/, `${from} -> ${to}`);
       }
-      if (['WAITING', 'OPEN'].includes(oldStat) && ['ACCEPTED', 'ASSIGNED'].includes(newStat)) return 'ALLOWED';
-      if (['ACCEPTED', 'ASSIGNED'].includes(oldStat) && ['ON_THE_WAY', 'IN_PROGRESS'].includes(newStat)) return 'ALLOWED';
-      if (['ON_THE_WAY', 'IN_PROGRESS'].includes(oldStat) && newStat === 'ARRIVED') return 'ALLOWED';
-      if (oldStat === 'ARRIVED' && newStat === 'RESCUED') return 'ALLOWED';
-      if (oldStat === 'RESCUED' && ['RESOLVED', 'CLOSED'].includes(newStat)) return 'ALLOWED';
-
-      throw new Error(`INVALID_STATUS_TRANSITION: Cannot transition status from ${oldStat} to ${newStat}`);
     }
-
-    // Valid transitions
-    assert.strictEqual(evaluatePostgresTrigger('WAITING', 'ACCEPTED'), 'ALLOWED');
-    assert.strictEqual(evaluatePostgresTrigger('ACCEPTED', 'ON_THE_WAY'), 'ALLOWED');
-    assert.strictEqual(evaluatePostgresTrigger('ON_THE_WAY', 'ARRIVED'), 'ALLOWED');
-    assert.strictEqual(evaluatePostgresTrigger('ARRIVED', 'RESCUED'), 'ALLOWED');
-    assert.strictEqual(evaluatePostgresTrigger('RESCUED', 'RESOLVED'), 'ALLOWED');
-
-    // Skipping steps: ACCEPTED -> RESCUED must throw INVALID_STATUS_TRANSITION
-    assert.throws(
-      () => evaluatePostgresTrigger('ACCEPTED', 'RESCUED'),
-      /INVALID_STATUS_TRANSITION/
-    );
-
-    // Skipping steps: WAITING -> ON_THE_WAY must throw INVALID_STATUS_TRANSITION
-    assert.throws(
-      () => evaluatePostgresTrigger('WAITING', 'ON_THE_WAY'),
-      /INVALID_STATUS_TRANSITION/
-    );
-
-    // Transition out of RESOLVED must throw INVALID_STATUS_TRANSITION
-    assert.throws(
-      () => evaluatePostgresTrigger('RESOLVED', 'ACCEPTED'),
-      /INVALID_STATUS_TRANSITION/
-    );
   });
 
-  // --------------------------------------------------------------------------
-  // Summary
-  // --------------------------------------------------------------------------
   console.log('\n========================================');
   console.log(`Test Results: ${passedCount} passed, ${failedCount} failed`);
   console.log('========================================\n');

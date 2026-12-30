@@ -3,6 +3,15 @@
 -- Compatible with Supabase PostgreSQL
 -- ==============================================================================
 
+-- An older database must be upgraded first. Stop before changing anything.
+DO $$ BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_enum WHERE enumtypid = to_regtype('public.sos_status') AND enumlabel = 'open'
+  ) THEN
+    RAISE EXCEPTION 'OLD_DATABASE: run migrations/006_sos_source_of_truth.sql first.';
+  END IF;
+END $$;
+
 -- 1. Enable Required Extensions
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
@@ -38,7 +47,8 @@ EXCEPTION
 END $$;
 
 DO $$ BEGIN
-  CREATE TYPE sos_status AS ENUM ('open', 'assigned', 'in_progress', 'resolved', 'cancelled');
+  -- The only list of rescue stages, in order. The app uses the same names.
+  CREATE TYPE sos_status AS ENUM ('WAITING', 'ACCEPTED', 'ON_THE_WAY', 'ARRIVED', 'RESCUED', 'RESOLVED');
 EXCEPTION
   WHEN duplicate_object THEN null;
 END $$;
@@ -58,12 +68,13 @@ END $$;
 -- 3. SOS Sequence and Identifier Generator (e.g. FQ1024)
 CREATE SEQUENCE IF NOT EXISTS sos_id_seq START WITH 1024 INCREMENT BY 1;
 
-CREATE OR REPLACE FUNCTION generate_sos_id()
-RETURNS text AS $$
+CREATE OR REPLACE FUNCTION public.generate_sos_id()
+RETURNS text
+LANGUAGE plpgsql SET search_path = '' AS $$
 BEGIN
-  RETURN 'FQ' || nextval('sos_id_seq')::text;
+  RETURN 'FQ' || nextval('public.sos_id_seq')::text;
 END;
-$$ LANGUAGE plpgsql;
+$$;
 
 -- 4. Timestamp Automatic Updater
 CREATE OR REPLACE FUNCTION update_updated_at_column()
@@ -91,6 +102,7 @@ CREATE TABLE IF NOT EXISTS profiles (
   current_lng double precision,
   phone_verified boolean NOT NULL DEFAULT false,
   sms_enabled boolean NOT NULL DEFAULT true,
+  language text CHECK (language IN ('en', 'te', 'hi')),
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
@@ -98,15 +110,17 @@ CREATE TABLE IF NOT EXISTS profiles (
 -- Table: sos_requests (Distress requests from citizens; deterministic FQ sequence ID)
 CREATE TABLE IF NOT EXISTS sos_requests (
   id text PRIMARY KEY DEFAULT generate_sos_id(),
+  client_request_id uuid,       -- made on the phone, so the same SOS sent twice is one row
   citizen_id uuid REFERENCES profiles(id) ON DELETE SET NULL,
   citizen_name text NOT NULL,
   citizen_phone text NOT NULL,
   priority priority_level NOT NULL DEFAULT 'high',
-  status sos_status NOT NULL DEFAULT 'open',
+  status sos_status NOT NULL DEFAULT 'WAITING',
   emergency_type text NOT NULL, -- e.g. 'Trapped in House', 'Medical Emergency', 'Roof Rescue'
   people_count integer NOT NULL DEFAULT 1 CHECK (people_count > 0),
+  anyone_injured boolean NOT NULL DEFAULT false,
   special_needs text,           -- e.g. 'Elderly, Infant, Diabetic'
-  latitude double precision NOT NULL,
+  latitude double precision NOT NULL,   -- 'NaN' = no pin was given, only the words in address
   longitude double precision NOT NULL,
   address text NOT NULL,
   landmark text,
@@ -122,8 +136,10 @@ CREATE TABLE IF NOT EXISTS sos_requests (
 CREATE TABLE IF NOT EXISTS sos_status_log (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   sos_id text NOT NULL REFERENCES sos_requests(id) ON DELETE CASCADE,
-  status text NOT NULL,
+  status sos_status NOT NULL,
   message text NOT NULL,
+  changed_by uuid REFERENCES profiles(id) ON DELETE SET NULL,
+  photo_url text,
   responder_info jsonb,
   created_at timestamptz NOT NULL DEFAULT now()
 );
@@ -249,6 +265,7 @@ CREATE TABLE IF NOT EXISTS sms_logs (
 -- 6. Indexes for Performance
 -- ==============================================================================
 CREATE INDEX IF NOT EXISTS idx_profiles_role ON profiles(role);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sos_client_request_id ON sos_requests(client_request_id);
 CREATE INDEX IF NOT EXISTS idx_sos_status ON sos_requests(status);
 CREATE INDEX IF NOT EXISTS idx_sos_priority ON sos_requests(priority);
 CREATE INDEX IF NOT EXISTS idx_sos_citizen ON sos_requests(citizen_id);
@@ -375,52 +392,243 @@ CREATE TRIGGER trg_guard_profile_role
   FOR EACH ROW EXECUTE FUNCTION public.guard_profile_role();
 
 -- ==============================================================================
--- 10. SOS Status Transition Guard Trigger (Migration 004)
+-- 10. SOS Status Guard
 -- ==============================================================================
-CREATE OR REPLACE FUNCTION guard_sos_status_transition()
-RETURNS trigger AS $$
+-- One step forward at a time. This is the last line of defence, even for the server.
+CREATE OR REPLACE FUNCTION public.guard_sos_status_transition()
+RETURNS trigger
+LANGUAGE plpgsql SET search_path = '' AS $$
 DECLARE
-  old_stat text;
-  new_stat text;
+  v_order public.sos_status[] := enum_range(NULL::public.sos_status);
 BEGIN
-  old_stat := UPPER(OLD.status::text);
-  new_stat := UPPER(NEW.status::text);
-
-  IF old_stat = new_stat THEN
+  IF NEW.status = OLD.status THEN
     RETURN NEW;
   END IF;
-
-  IF old_stat IN ('RESOLVED', 'CLOSED') THEN
-    RAISE EXCEPTION 'INVALID_STATUS_TRANSITION: Incident % is already RESOLVED and cannot be updated.', OLD.id;
-  END IF;
-
-  IF (old_stat IN ('WAITING', 'OPEN')) AND (new_stat IN ('ACCEPTED', 'ASSIGNED')) THEN
+  IF array_position(v_order, NEW.status) = array_position(v_order, OLD.status) + 1 THEN
     RETURN NEW;
   END IF;
-
-  IF (old_stat IN ('ACCEPTED', 'ASSIGNED')) AND (new_stat IN ('ON_THE_WAY', 'IN_PROGRESS')) THEN
-    RETURN NEW;
-  END IF;
-
-  IF (old_stat IN ('ON_THE_WAY', 'IN_PROGRESS')) AND (new_stat = 'ARRIVED') THEN
-    RETURN NEW;
-  END IF;
-
-  IF (old_stat = 'ARRIVED') AND (new_stat = 'RESCUED') THEN
-    RETURN NEW;
-  END IF;
-
-  IF (old_stat = 'RESCUED') AND (new_stat IN ('RESOLVED', 'CLOSED')) THEN
-    RETURN NEW;
-  END IF;
-
-  RAISE EXCEPTION 'INVALID_STATUS_TRANSITION: Cannot transition status from % to % on SOS incident %', old_stat, new_stat, OLD.id;
+  RAISE EXCEPTION 'INVALID_STATUS_TRANSITION: Cannot change % from % to %', OLD.id, OLD.status, NEW.status;
 END;
-$$ LANGUAGE plpgsql;
+$$;
 
-DROP TRIGGER IF EXISTS trg_guard_sos_status ON sos_requests;
+DROP TRIGGER IF EXISTS trg_guard_sos_status ON public.sos_requests;
 CREATE TRIGGER trg_guard_sos_status
-  BEFORE UPDATE OF status ON sos_requests
+  BEFORE UPDATE OF status ON public.sos_requests
   FOR EACH ROW
-  EXECUTE FUNCTION guard_sos_status_transition();
+  EXECUTE FUNCTION public.guard_sos_status_transition();
 
+-- ==============================================================================
+-- 11. SOS Functions (how the server creates an SOS and changes its status)
+-- ==============================================================================
+-- Each one saves the SOS and its history row together, so one never exists without
+-- the other. They run with the rights of the caller, and only the server may call them.
+-- They answer {"result": "OK" or a reason, "sos": the row}.
+
+CREATE OR REPLACE FUNCTION public.create_sos(
+  p_client_request_id uuid,
+  p_citizen_id uuid,
+  p_citizen_name text,
+  p_citizen_phone text,
+  p_priority text,
+  p_emergency_type text,
+  p_people_count integer,
+  p_anyone_injured boolean,
+  p_special_needs text,
+  p_latitude double precision,
+  p_longitude double precision,
+  p_address text,
+  p_landmark text
+)
+RETURNS jsonb
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $$
+DECLARE
+  v_sos public.sos_requests;
+BEGIN
+  -- Looking first avoids using up an SOS number for a repeat.
+  SELECT * INTO v_sos FROM public.sos_requests WHERE client_request_id = p_client_request_id;
+
+  IF NOT FOUND THEN
+    INSERT INTO public.sos_requests (
+      client_request_id, citizen_id, citizen_name, citizen_phone, priority, emergency_type,
+      people_count, anyone_injured, special_needs, latitude, longitude, address, landmark
+    ) VALUES (
+      p_client_request_id, p_citizen_id, p_citizen_name, p_citizen_phone,
+      p_priority::public.priority_level, p_emergency_type,
+      p_people_count, p_anyone_injured, p_special_needs, p_latitude, p_longitude, p_address, p_landmark
+    )
+    ON CONFLICT (client_request_id) DO NOTHING
+    RETURNING * INTO v_sos;
+
+    IF FOUND THEN
+      INSERT INTO public.sos_status_log (sos_id, status, message, changed_by)
+      VALUES (v_sos.id, v_sos.status, 'SOS request received and waiting for a responder.', p_citizen_id);
+      RETURN jsonb_build_object('result', 'OK', 'sos', to_jsonb(v_sos));
+    END IF;
+
+    -- The same request arrived twice at the same moment and the other one won.
+    SELECT * INTO v_sos FROM public.sos_requests WHERE client_request_id = p_client_request_id;
+  END IF;
+
+  -- Never show one person's SOS to another.
+  IF v_sos.citizen_id IS DISTINCT FROM p_citizen_id THEN
+    RETURN jsonb_build_object('result', 'REQUEST_ID_IN_USE');
+  END IF;
+  RETURN jsonb_build_object('result', 'ALREADY_SAVED', 'sos', to_jsonb(v_sos));
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.claim_sos(
+  p_sos_id text,
+  p_responder_id uuid,
+  p_notes text,
+  p_message text,
+  p_responder_info jsonb
+)
+RETURNS jsonb
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $$
+DECLARE
+  v_sos public.sos_requests;
+BEGIN
+  -- One conditional update decides the winner. Postgres lets only one through.
+  UPDATE public.sos_requests
+  SET status = 'ACCEPTED', assigned_responder_id = p_responder_id, responder_notes = p_notes
+  WHERE id = p_sos_id AND status = 'WAITING' AND assigned_responder_id IS NULL
+  RETURNING * INTO v_sos;
+
+  IF NOT FOUND THEN
+    SELECT * INTO v_sos FROM public.sos_requests WHERE id = p_sos_id;
+    IF NOT FOUND THEN
+      RETURN jsonb_build_object('result', 'NOT_FOUND');
+    END IF;
+    RETURN jsonb_build_object('result', 'CONFLICT', 'sos', to_jsonb(v_sos));
+  END IF;
+
+  INSERT INTO public.sos_status_log (sos_id, status, message, changed_by, responder_info)
+  VALUES (v_sos.id, v_sos.status, p_message, p_responder_id, p_responder_info);
+  RETURN jsonb_build_object('result', 'OK', 'sos', to_jsonb(v_sos));
+END;
+$$;
+
+-- Assign, reassign or unassign (p_responder_id NULL). The status never changes here.
+-- p_expected_responder_id is who the admin saw on the screen, so an admin cannot
+-- overwrite a claim that happened a second earlier without knowing.
+CREATE OR REPLACE FUNCTION public.assign_sos(
+  p_sos_id text,
+  p_responder_id uuid,
+  p_expected_responder_id uuid,
+  p_admin_id uuid,
+  p_notes text,
+  p_message text,
+  p_responder_info jsonb
+)
+RETURNS jsonb
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $$
+DECLARE
+  v_sos public.sos_requests;
+  v_result text;
+BEGIN
+  SELECT * INTO v_sos FROM public.sos_requests WHERE id = p_sos_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('result', 'NOT_FOUND');
+  END IF;
+
+  v_result := CASE
+    WHEN v_sos.status = 'RESOLVED' THEN 'CLOSED'
+    WHEN v_sos.assigned_responder_id IS DISTINCT FROM p_expected_responder_id THEN 'CONFLICT'
+    WHEN v_sos.assigned_responder_id IS NOT DISTINCT FROM p_responder_id THEN 'NO_CHANGE'
+    -- A rescue that has started must always have a responder. Reassign it instead.
+    WHEN p_responder_id IS NULL AND v_sos.status <> 'WAITING' THEN 'ALREADY_ACCEPTED'
+    WHEN p_responder_id IS NOT NULL AND NOT EXISTS (
+      SELECT 1 FROM public.profiles WHERE id = p_responder_id AND role = 'responder'
+    ) THEN 'RESPONDER_NOT_FOUND'
+  END;
+  IF v_result IS NOT NULL THEN
+    RETURN jsonb_build_object('result', v_result, 'sos', to_jsonb(v_sos));
+  END IF;
+
+  UPDATE public.sos_requests
+  SET assigned_responder_id = p_responder_id, responder_notes = p_notes
+  WHERE id = p_sos_id
+  RETURNING * INTO v_sos;
+
+  INSERT INTO public.sos_status_log (sos_id, status, message, changed_by, responder_info)
+  VALUES (v_sos.id, v_sos.status, p_message, p_admin_id, p_responder_info);
+  RETURN jsonb_build_object('result', 'OK', 'sos', to_jsonb(v_sos));
+END;
+$$;
+
+-- p_next_status NULL adds a note to the history without changing the status.
+CREATE OR REPLACE FUNCTION public.update_sos_status(
+  p_sos_id text,
+  p_next_status text,
+  p_changed_by uuid,
+  p_is_admin boolean,
+  p_message text,
+  p_photo_url text,
+  p_responder_info jsonb
+)
+RETURNS jsonb
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $$
+DECLARE
+  v_sos public.sos_requests;
+  v_order public.sos_status[] := enum_range(NULL::public.sos_status);
+  v_next public.sos_status := p_next_status::public.sos_status;
+  v_result text;
+BEGIN
+  -- FOR UPDATE makes a second change wait until this one is finished.
+  SELECT * INTO v_sos FROM public.sos_requests WHERE id = p_sos_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('result', 'NOT_FOUND');
+  END IF;
+
+  v_result := CASE
+    WHEN NOT p_is_admin AND v_sos.assigned_responder_id IS DISTINCT FROM p_changed_by THEN 'NOT_ASSIGNED'
+    WHEN v_sos.status = 'RESOLVED' THEN 'CLOSED'
+    WHEN v_next IS NOT NULL
+      AND array_position(v_order, v_next) <> array_position(v_order, v_sos.status) + 1 THEN 'INVALID_TRANSITION'
+    WHEN v_next IS NOT NULL AND v_sos.assigned_responder_id IS NULL THEN 'NO_RESPONDER'
+  END;
+  IF v_result IS NOT NULL THEN
+    RETURN jsonb_build_object('result', v_result, 'sos', to_jsonb(v_sos));
+  END IF;
+
+  UPDATE public.sos_requests
+  SET status = COALESCE(v_next, status),
+      resolved_at = CASE WHEN v_next = 'RESOLVED' THEN now() ELSE resolved_at END,
+      -- Keep the citizen's own photo. Later photos stay in the history.
+      photo_url = COALESCE(photo_url, p_photo_url)
+  WHERE id = p_sos_id
+  RETURNING * INTO v_sos;
+
+  INSERT INTO public.sos_status_log (sos_id, status, message, changed_by, photo_url, responder_info)
+  VALUES (v_sos.id, v_sos.status, p_message, p_changed_by, p_photo_url, p_responder_info);
+  RETURN jsonb_build_object('result', 'OK', 'sos', to_jsonb(v_sos));
+END;
+$$;
+
+-- Postgres lets everyone call a new function, and Supabase may add its own grants.
+-- Take all of that back, then let in only the server.
+REVOKE ALL ON FUNCTION
+  public.guard_sos_status_transition(),
+  public.generate_sos_id(),
+  public.create_sos(uuid, uuid, text, text, text, text, integer, boolean, text, double precision, double precision, text, text),
+  public.claim_sos(text, uuid, text, text, jsonb),
+  public.assign_sos(text, uuid, uuid, uuid, text, text, jsonb),
+  public.update_sos_status(text, text, uuid, boolean, text, text, jsonb)
+FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION
+  public.guard_sos_status_transition(),
+  public.generate_sos_id(),
+  public.create_sos(uuid, uuid, text, text, text, text, integer, boolean, text, double precision, double precision, text, text),
+  public.claim_sos(text, uuid, text, text, jsonb),
+  public.assign_sos(text, uuid, uuid, uuid, text, text, jsonb),
+  public.update_sos_status(text, text, uuid, boolean, text, text, jsonb)
+TO service_role;
+
+-- ==============================================================================
+-- 12. Photo Bucket
+-- ==============================================================================
+-- Left alone if it already exists. Public: anyone who has a photo's link can open it.
+INSERT INTO storage.buckets (id, name, public)
+VALUES ('sos-photos', 'sos-photos', true)
+ON CONFLICT (id) DO NOTHING;

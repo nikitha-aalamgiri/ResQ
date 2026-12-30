@@ -2,7 +2,7 @@
 -- ResQ Flood Emergency Response Platform: Row Level Security (RLS) Policies
 -- Matching Access Control Matrix:
 --   - Citizen: Reads own profile and own SOS only
---   - Responder: Reads open + own-assigned SOS requests
+--   - Responder: Reads waiting + own-assigned SOS requests
 --   - Admin: Reads all profiles, SOS requests and SMS logs
 --   - All writes, and all other tables, go through our API (service_role)
 -- A request must pass BOTH locks: the GRANTs in section 13, then these policies.
@@ -97,12 +97,13 @@ DROP POLICY IF EXISTS "Citizens can cancel or update own open SOS requests" ON s
 DROP POLICY IF EXISTS "Responders can claim or update assigned SOS requests" ON sos_requests;
 DROP POLICY IF EXISTS "Admins have full control on SOS requests" ON sos_requests;
 
--- Responder Policies: Open + Own-Assigned SOS Requests (Read Only)
-DROP POLICY IF EXISTS "Responders can view open or self-assigned SOS requests" ON sos_requests;
-CREATE POLICY "Responders can view open or self-assigned SOS requests"
-ON sos_requests FOR SELECT
+-- Responder Policies: Waiting + Own-Assigned SOS Requests (Read Only)
+DROP POLICY IF EXISTS "Responders can view open or self-assigned SOS requests" ON public.sos_requests;
+DROP POLICY IF EXISTS "Responders can view waiting or self-assigned SOS requests" ON public.sos_requests;
+CREATE POLICY "Responders can view waiting or self-assigned SOS requests"
+ON public.sos_requests FOR SELECT
 USING (
-  is_responder() AND (status::text IN ('open', 'WAITING') OR assigned_responder_id = auth.uid())
+  public.is_responder() AND (status = 'WAITING' OR assigned_responder_id = auth.uid())
 );
 
 -- Admin Policies: Unrestricted Oversight (Read Only)

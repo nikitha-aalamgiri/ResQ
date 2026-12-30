@@ -52,6 +52,7 @@ export const CitizenDashboard = () => {
 
   // Active SOS quick tracker
   const [activeSOS, setActiveSOS] = useState(null);
+  const [sosLoadFailed, setSosLoadFailed] = useState(false);
   const [showHazardModal, setShowHazardModal] = useState(false);
 
   // Fetch Risk Assessment for Coordinates
@@ -68,11 +69,13 @@ export const CitizenDashboard = () => {
   const checkActiveSOS = async () => {
     try {
       const res = await apiFetch('/sos/mine');
-      if (res.success && res.data && res.data.length > 0) {
-        setActiveSOS(res.data[0]);
+      if (res.success && res.data) {
+        setActiveSOS(res.data.find((sos) => sos.status !== 'RESOLVED') || null);
+        setSosLoadFailed(false);
       }
     } catch (err) {
-      // Non-blocking
+      console.warn('Could not load the SOS list:', err.message);
+      setSosLoadFailed(true);
     }
   };
 
@@ -173,6 +176,12 @@ export const CitizenDashboard = () => {
       {/* SCREEN 1: LANDING / HOME HERO & TILES */}
       {/* ========================================================================= */}
 
+      {sosLoadFailed && (
+        <p role="alert" className="p-3 rounded-md border border-[#F8D2D0] bg-[#FDF2F2] text-xs text-[#B42318] font-semibold">
+          {t('sos.loadFailed')}
+        </p>
+      )}
+
       {/* 1. Hero Container with Allowed Gradient (DESIGN.md Section 2) */}
       <div className="bg-[linear-gradient(135deg,#0F2A3D_0%,#1F6F78_100%)] text-white p-6 sm:p-7 rounded-lg shadow-sm">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -194,7 +203,7 @@ export const CitizenDashboard = () => {
               <span className="text-[#C4D9DF] font-mono text-[10px] uppercase">Active Distress SOS</span>
               <div className="flex items-center gap-2 mt-1">
                 <span className="font-mono font-bold text-white">{activeSOS.id}</span>
-                <Badge variant={activeSOS.status === 'ASSIGNED' ? 'teal' : 'critical'} size="sm">
+                <Badge variant={activeSOS.status === 'WAITING' ? 'critical' : 'teal'} size="sm">
                   {activeSOS.status}
                 </Badge>
               </div>

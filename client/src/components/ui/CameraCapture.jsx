@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Camera, RefreshCw, X, AlertCircle, Upload, Check } from 'lucide-react';
 import { Button } from './Button';
 import { useLang } from '../../context/LangContext';
+import { shrinkPhoto } from '../../lib/photo';
 
 /**
  * Compresses an image source (video frame or image) to JPEG max 1280px dimension at 0.8 quality
@@ -227,21 +228,11 @@ export const CameraCapture = ({
     }
 
     try {
-      const img = new Image();
-      const reader = new FileReader();
-      reader.onload = (re) => {
-        img.onload = async () => {
-          const result = await compressFrameToJpeg(img, 1280, 0.8);
-          if (onCapture) {
-            onCapture(result.dataUrl, result.blob);
-          }
-          onClose();
-        };
-        img.src = re.target.result;
-      };
-      reader.readAsDataURL(file);
+      onCapture?.(await shrinkPhoto(file));
+      onClose();
     } catch (err) {
       console.error('Fallback compression failed:', err);
+      alert(t('photo.processErrorDesc'));
     }
   };
 

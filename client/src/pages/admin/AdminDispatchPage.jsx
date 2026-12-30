@@ -2,6 +2,9 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { apiFetch } from '../../lib/api';
 import { broadcastSOSEvent, onSOSEvent } from '../../lib/broadcast';
+import { SOSLoadError } from '../../components/common/SOSLoadError';
+import { NoPinNote } from '../../components/common/SOSLocation';
+import { pinOf } from '../../lib/location';
 import {
   Card,
   CardHeader,
@@ -37,13 +40,6 @@ import {
   ChevronDown
 } from 'lucide-react';
 
-const RESPONDER_UNITS = [
-  { id: 'resp-001', name: 'Inspector K. Vikram', agency: '10th Battalion NDRF Alpha' },
-  { id: 'resp-002', name: 'Capt. Ananya Rao', agency: 'GHMC DRF Team Alpha' },
-  { id: 'resp-003', name: 'SI Rajesh Verma', agency: 'Telangana SDRF Heavy Unit' },
-  { id: 'resp-004', name: 'Sub-Inspector P. Naidu', agency: '10th Battalion NDRF Bravo' },
-];
-
 const EMERGENCY_TYPES = [
   'All Types',
   'Trapped in Rising Water',
@@ -54,10 +50,40 @@ const EMERGENCY_TYPES = [
   'Food & Clean Water Cutoff'
 ];
 
+const unitName = (unit) => (unit.agency_name ? `${unit.full_name} (${unit.agency_name})` : unit.full_name);
+
+/** Picks the responder of one SOS: assign, reassign, or take it back while it is still waiting. */
+const ResponderSelect = ({ incident, units, disabled, onAssign, className }) => {
+  const currentId = incident.assigned_responder_id || '';
+  const isListed = units.some((u) => u.id === currentId);
+  return (
+    <select
+      aria-label={`Responder for ${incident.id}`}
+      value={currentId}
+      disabled={disabled || incident.status === 'RESOLVED'}
+      onChange={(e) => onAssign(incident, e.target.value || null)}
+      className={className}
+    >
+      {/* After a team has accepted, the SOS can move to another team but not to nobody */}
+      <option value="" disabled={incident.status !== 'WAITING'}>-- Unassigned --</option>
+      {currentId && !isListed && (
+        <option value={currentId}>{incident.responder?.lead || 'Assigned responder'}</option>
+      )}
+      {units.map((u) => (
+        <option key={u.id} value={u.id}>{unitName(u)}</option>
+      ))}
+    </select>
+  );
+};
+
 export const AdminDispatchPage = () => {
   const { user, profile } = useAuth();
 
   const [incidents, setIncidents] = useState([]);
+  const [loadError, setLoadError] = useState(null);
+  const [units, setUnits] = useState([]); // real responder accounts
+  const [unitsError, setUnitsError] = useState(null);
+  const [assigningId, setAssigningId] = useState(null);
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState(null);
 
@@ -74,33 +100,45 @@ export const AdminDispatchPage = () => {
   const [bulkLoading, setBulkLoading] = useState(false);
 
   // Modal View
-  const [viewingIncident, setViewingIncident] = useState(null);
+  const [viewingId, setViewingId] = useState(null);
+  const viewingIncident = incidents.find((i) => i.id === viewingId) || null;
 
   const fetchIncidents = async () => {
     try {
       const res = await apiFetch('/sos');
       if (res.success && Array.isArray(res.data)) {
         setIncidents(res.data);
+        setLoadError(null);
       }
     } catch (err) {
       console.error('Failed to load incidents:', err);
-      setToast({
-        title: 'Network Error',
-        message: 'Could not refresh incident queue.',
-        type: 'critical',
-      });
+      setLoadError(err.message);
     } finally {
       setLoading(false);
     }
   };
 
+  const fetchUnits = async () => {
+    try {
+      const res = await apiFetch('/responders/accounts');
+      setUnits(res.data);
+      setUnitsError(null);
+    } catch (err) {
+      console.error('Failed to load responders:', err);
+      setUnitsError(err.message);
+    }
+  };
+
   useEffect(() => {
     fetchIncidents();
+    fetchUnits();
 
     // Cross-window real-time event listener
     const unsubscribe = onSOSEvent((event) => {
       if (
         event.type === 'SOS_CREATED' ||
+        event.type === 'NEW_SOS' ||
+        event.type === 'SOS_ASSIGNED' ||
         event.type === 'SOS_STATUS_CHANGED' ||
         event.type === 'INCIDENT_CLAIMED' ||
         event.type === 'INCIDENT_ASSIGNED'
@@ -130,7 +168,7 @@ export const AdminDispatchPage = () => {
       const status = String(item.status).toUpperCase();
       const priority = String(item.priority).toLowerCase();
 
-      if (status === 'RESOLVED' || status === 'CLOSED') {
+      if (status === 'RESOLVED') {
         counts.Resolved += 1;
       } else {
         if (priority === 'critical') counts.Critical += 1;
@@ -147,7 +185,7 @@ export const AdminDispatchPage = () => {
     return incidents.filter((item) => {
       const status = String(item.status).toUpperCase();
       const priority = String(item.priority).toLowerCase();
-      const isResolved = status === 'RESOLVED' || status === 'CLOSED';
+      const isResolved = status === 'RESOLVED';
 
       // 1. Tab Filter
       if (activeTab === 'Resolved' && !isResolved) return false;
@@ -210,148 +248,97 @@ export const AdminDispatchPage = () => {
     });
   };
 
-  // Manual Assign Single Row
-  const handleAssignSingle = async (incidentId, responderId) => {
-    if (!responderId) return;
-    const targetUnit = RESPONDER_UNITS.find((u) => u.id === responderId);
+  // Assign, reassign or unassign one SOS
+  const handleAssignSingle = async (incident, responderId) => {
+    const unit = units.find((u) => u.id === responderId);
+    const adminName = profile?.full_name || 'Admin';
+    setAssigningId(incident.id);
     try {
-      const res = await apiFetch(`/sos/${incidentId}/assign`, {
+      await apiFetch(`/sos/${incident.id}/assign`, {
         method: 'PATCH',
         body: JSON.stringify({
           responderId,
-          responderName: targetUnit?.name || 'Field Responder',
-          agencyName: targetUnit?.agency || 'Emergency Response Unit',
-          notes: `Manually dispatched by Admin ${profile?.full_name || 'SEOC Admin'}`,
+          // What this screen shows now. If somebody else changed it first, the server says no.
+          expectedResponderId: incident.assigned_responder_id || null,
+          notes: responderId ? `Assigned by ${adminName}` : `Unassigned by ${adminName}`,
         }),
       });
-
-      if (res.success) {
-        broadcastSOSEvent({
-          type: 'INCIDENT_ASSIGNED',
-          sosId: incidentId,
-          responderId,
-          responderName: targetUnit?.name,
-        });
-
-        setToast({
-          title: 'Responder Dispatched',
-          message: `Assigned #${incidentId} to ${targetUnit?.name} (${targetUnit?.agency})`,
-          type: 'low',
-        });
-        fetchIncidents();
-      }
-    } catch (err) {
+      broadcastSOSEvent({ type: 'INCIDENT_ASSIGNED', sosId: incident.id, responderId });
       setToast({
-        title: 'Assignment Failed',
-        message: err.message,
-        type: 'critical',
+        title: responderId ? 'Responder Assigned' : 'Responder Removed',
+        message: !responderId
+          ? `#${incident.id} is free again. Any responder can claim it.`
+          : incident.status === 'WAITING'
+          ? `#${incident.id} is assigned to ${unit?.full_name}. It stays WAITING until they accept.`
+          : `#${incident.id} was moved to ${unit?.full_name}.`,
+        type: 'low',
       });
+    } catch (err) {
+      setToast({ title: 'Assignment Not Saved', message: err.message, type: 'critical' });
+    } finally {
+      setAssigningId(null);
+      fetchIncidents();
     }
   };
 
-  // Bulk Assign
-  const handleBulkAssign = async () => {
+  // Bulk assign and bulk priority. Reports what the server saved, not what was ticked.
+  const runBulk = async (action, value, describe) => {
+    setBulkLoading(true);
+    try {
+      const res = await apiFetch('/sos/bulk', {
+        method: 'POST',
+        body: JSON.stringify({ ids: Array.from(selectedIds), action, value }),
+      });
+      const failed = res.failed || [];
+      if (res.updated_count > 0) {
+        broadcastSOSEvent({
+          type: action === 'assign' ? 'INCIDENT_ASSIGNED' : 'SOS_STATUS_CHANGED',
+          bulk: true,
+          count: res.updated_count,
+        });
+      }
+      setToast({
+        title: failed.length ? `${failed.length} Not Changed` : 'Bulk Update Saved',
+        message: [`${res.updated_count} ${describe}.`, ...failed.map((item) => `#${item.id}: ${item.message}`)].join(' '),
+        type: failed.length ? 'high' : 'low',
+      });
+      // Keep the ones that failed ticked, so the admin can see and retry them
+      setSelectedIds(new Set(failed.map((item) => item.id)));
+      setBulkResponder('');
+      setBulkPriority('');
+    } catch (err) {
+      setToast({ title: 'Bulk Update Not Saved', message: err.message, type: 'critical' });
+    } finally {
+      setBulkLoading(false);
+      fetchIncidents();
+    }
+  };
+
+  const handleBulkAssign = () => {
     if (!bulkResponder || selectedIds.size === 0) return;
-    setBulkLoading(true);
-    const targetUnit = RESPONDER_UNITS.find((u) => u.id === bulkResponder);
-
-    try {
-      const res = await apiFetch('/sos/bulk', {
-        method: 'POST',
-        body: JSON.stringify({
-          ids: Array.from(selectedIds),
-          action: 'assign',
-          value: {
-            id: bulkResponder,
-            name: targetUnit?.name,
-            agency: targetUnit?.agency,
-          },
-        }),
-      });
-
-      if (res.success) {
-        broadcastSOSEvent({
-          type: 'INCIDENT_ASSIGNED',
-          bulk: true,
-          count: selectedIds.size,
-        });
-
-        setToast({
-          title: 'Bulk Assignment Complete',
-          message: `Dispatched ${selectedIds.size} incidents to ${targetUnit?.name}`,
-          type: 'low',
-        });
-        setSelectedIds(new Set());
-        setBulkResponder('');
-        fetchIncidents();
-      }
-    } catch (err) {
-      setToast({
-        title: 'Bulk Action Failed',
-        message: err.message,
-        type: 'critical',
-      });
-    } finally {
-      setBulkLoading(false);
-    }
+    const unit = units.find((u) => u.id === bulkResponder);
+    runBulk('assign', bulkResponder, `assigned to ${unit?.full_name}`);
   };
 
-  // Bulk Priority
-  const handleBulkPriority = async () => {
+  const handleBulkPriority = () => {
     if (!bulkPriority || selectedIds.size === 0) return;
-    setBulkLoading(true);
-
-    try {
-      const res = await apiFetch('/sos/bulk', {
-        method: 'POST',
-        body: JSON.stringify({
-          ids: Array.from(selectedIds),
-          action: 'priority',
-          value: bulkPriority,
-        }),
-      });
-
-      if (res.success) {
-        broadcastSOSEvent({
-          type: 'SOS_STATUS_CHANGED',
-          bulk: true,
-          count: selectedIds.size,
-        });
-
-        setToast({
-          title: 'Priority Updated',
-          message: `Set priority to ${bulkPriority.toUpperCase()} for ${selectedIds.size} incidents`,
-          type: 'low',
-        });
-        setSelectedIds(new Set());
-        setBulkPriority('');
-        fetchIncidents();
-      }
-    } catch (err) {
-      setToast({
-        title: 'Bulk Action Failed',
-        message: err.message,
-        type: 'critical',
-      });
-    } finally {
-      setBulkLoading(false);
-    }
+    runBulk('priority', bulkPriority, `set to ${bulkPriority.toUpperCase()}`);
   };
 
   // Status Chip mapping per Step 7 specification
-  const getStatusChip = (status) => {
+  const getStatusChip = ({ status, assigned_responder_id: responderId }) => {
     const s = String(status || '').toUpperCase();
-    if (s === 'WAITING' || s === 'OPEN') {
+    if (s === 'WAITING') {
       return (
         <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-mono font-semibold bg-[#FDF2F2] border border-[#F8D2D0] text-[#B42318]">
-          New
+          {responderId ? 'Not Accepted Yet' : 'New'}
         </span>
       );
     }
-    if (s === 'ASSIGNED' || s === 'ACCEPTED') {
+    if (s === 'ACCEPTED') {
       return (
         <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-mono font-semibold bg-[#EFF8FF] border border-[#B2DDFF] text-[#175CD3]">
-          Assigned
+          Accepted
         </span>
       );
     }
@@ -365,11 +352,11 @@ export const AdminDispatchPage = () => {
     if (s === 'RESCUED') {
       return (
         <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-mono font-semibold bg-[#EDF6F1] border border-[#C3E4D1] text-[#3B7A57]">
-          Verified
+          Rescued
         </span>
       );
     }
-    if (s === 'RESOLVED' || s === 'CLOSED') {
+    if (s === 'RESOLVED') {
       return (
         <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-mono font-semibold bg-[#FAF9F6] border border-app-border text-muted-text">
           Resolved
@@ -452,6 +439,14 @@ export const AdminDispatchPage = () => {
           </Button>
         </div>
       </div>
+
+      <SOSLoadError error={loadError} onRetry={fetchIncidents} />
+      {unitsError && (
+        <div role="alert" className="p-3 rounded-md border border-[#F8D2D0] bg-[#FDF2F2] text-xs text-[#B42318] flex justify-between gap-3">
+          <span><strong>Could not load the responders, so nobody can be assigned.</strong> {unitsError}</span>
+          <button type="button" onClick={fetchUnits} className="underline font-semibold shrink-0">Try again</button>
+        </div>
+      )}
 
       {/* Tabs with Counts (Requirement: All, Critical, High, Medium, Resolved) */}
       <div className="flex items-center gap-1.5 border-b border-app-border overflow-x-auto pb-0.5">
@@ -560,9 +555,9 @@ export const AdminDispatchPage = () => {
                 className="p-1.5 bg-[#1F6F78] border border-white/20 rounded text-xs text-white focus:outline-none"
               >
                 <option value="">Select Unit to Assign...</option>
-                {RESPONDER_UNITS.map((u) => (
+                {units.map((u) => (
                   <option key={u.id} value={u.id}>
-                    {u.name} ({u.agency})
+                    {unitName(u)}
                   </option>
                 ))}
               </select>
@@ -652,15 +647,16 @@ export const AdminDispatchPage = () => {
                 <tr>
                   <td colSpan={12} className="p-12 text-center text-muted-text font-mono">
                     <AlertTriangle className="w-6 h-6 mx-auto mb-2 text-muted-text/50" />
-                    No distress incidents found matching current filter parameters.
+                    {loading
+                      ? 'Loading incidents...'
+                      : loadError
+                      ? 'The incident list could not be loaded.'
+                      : 'No distress incidents found matching current filter parameters.'}
                   </td>
                 </tr>
               ) : (
                 filteredIncidents.map((item) => {
                   const isSelected = selectedIds.has(item.id);
-                  const assignedUnit = RESPONDER_UNITS.find(
-                    (u) => u.id === item.assigned_responder_id || u.name === item.assigned_responder_id
-                  );
 
                   return (
                     <tr
@@ -739,11 +735,12 @@ export const AdminDispatchPage = () => {
                             {item.landmark}
                           </p>
                         )}
+                        <NoPinNote sos={item} />
                       </td>
 
                       {/* Distance */}
                       <td className="p-3 font-mono text-muted-text whitespace-nowrap">
-                        {item.distance_km || (2.1 + (item.latitude ? (item.latitude % 0.05) * 100 : 1.2)).toFixed(1)} km
+                        {item.distance_km ? `${item.distance_km} km` : '–'}
                       </td>
 
                       {/* Time */}
@@ -753,30 +750,25 @@ export const AdminDispatchPage = () => {
 
                       {/* Status Chip */}
                       <td className="p-3 whitespace-nowrap">
-                        {getStatusChip(item.status)}
+                        {getStatusChip(item)}
                       </td>
 
                       {/* Manual Assign Dropdown (Requirement: An admin can manually assign a responder from a dropdown) */}
                       <td className="p-3">
-                        <select
-                          value={item.assigned_responder_id || ''}
-                          onChange={(e) => handleAssignSingle(item.id, e.target.value)}
-                          className="w-full p-1.5 bg-surface border border-app-border rounded text-[11px] font-sans focus:outline-none focus:ring-1 focus:ring-teal-deep text-navy-ink font-medium"
-                        >
-                          <option value="">-- Unassigned --</option>
-                          {RESPONDER_UNITS.map((u) => (
-                            <option key={u.id} value={u.id}>
-                              {u.name} ({u.agency.split(' ')[0]})
-                            </option>
-                          ))}
-                        </select>
+                        <ResponderSelect
+                          incident={item}
+                          units={units}
+                          disabled={assigningId === item.id}
+                          onAssign={handleAssignSingle}
+                          className="w-full p-1.5 bg-surface border border-app-border rounded text-[11px] font-sans focus:outline-none focus:ring-1 focus:ring-teal-deep text-navy-ink font-medium disabled:opacity-60"
+                        />
                       </td>
 
                       {/* View Button */}
                       <td className="p-3 text-center">
                         <button
                           type="button"
-                          onClick={() => setViewingIncident(item)}
+                          onClick={() => setViewingId(item.id)}
                           className="p-1.5 rounded hover:bg-app-bg text-teal-deep hover:text-teal-deep/80 transition-colors"
                           title="View Incident Details"
                         >
@@ -796,7 +788,7 @@ export const AdminDispatchPage = () => {
       {viewingIncident && (
         <Modal
           isOpen={Boolean(viewingIncident)}
-          onClose={() => setViewingIncident(null)}
+          onClose={() => setViewingId(null)}
           title={`Distress Incident Details #${viewingIncident.id}`}
         >
           <div className="space-y-4 max-h-[75vh] overflow-y-auto pr-1">
@@ -806,7 +798,7 @@ export const AdminDispatchPage = () => {
                 <span className="text-[10px] font-mono text-muted-text uppercase">Severity / Status</span>
                 <div className="flex items-center gap-2 mt-0.5">
                   {getPriorityBadge(viewingIncident.priority)}
-                  {getStatusChip(viewingIncident.status)}
+                  {getStatusChip(viewingIncident)}
                 </div>
               </div>
 
@@ -858,6 +850,7 @@ export const AdminDispatchPage = () => {
                 <span className="text-muted-text font-medium">Location Address:</span>
                 <span className="text-right text-navy-ink font-medium max-w-xs">{viewingIncident.address}</span>
               </div>
+              {!pinOf(viewingIncident) && <div className="py-2"><NoPinNote sos={viewingIncident} /></div>}
               {viewingIncident.landmark && (
                 <div className="py-2 flex justify-between">
                   <span className="text-muted-text font-medium">Landmark:</span>
@@ -875,9 +868,11 @@ export const AdminDispatchPage = () => {
               <div className="py-2 flex justify-between items-center">
                 <span className="text-muted-text font-medium">Assigned Field Unit:</span>
                 <span className="font-semibold text-navy-ink">
-                  {RESPONDER_UNITS.find((u) => u.id === viewingIncident.assigned_responder_id)?.name ||
-                    viewingIncident.assigned_responder_id ||
-                    'Unassigned'}
+                  {!viewingIncident.assigned_responder_id
+                    ? 'Unassigned'
+                    : units.find((u) => u.id === viewingIncident.assigned_responder_id)?.full_name ||
+                      viewingIncident.responder?.lead ||
+                      'Assigned responder'}
                 </span>
               </div>
             </div>
@@ -888,23 +883,18 @@ export const AdminDispatchPage = () => {
                 Dispatch / Reassign Responder Unit
               </label>
               <div className="flex gap-2">
-                <select
-                  value={viewingIncident.assigned_responder_id || ''}
-                  onChange={(e) => handleAssignSingle(viewingIncident.id, e.target.value)}
-                  className="flex-1 p-2 bg-surface border border-app-border rounded text-xs text-navy-ink"
-                >
-                  <option value="">-- Select Unit --</option>
-                  {RESPONDER_UNITS.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.name} ({u.agency})
-                    </option>
-                  ))}
-                </select>
+                <ResponderSelect
+                  incident={viewingIncident}
+                  units={units}
+                  disabled={assigningId === viewingIncident.id}
+                  onAssign={handleAssignSingle}
+                  className="flex-1 p-2 bg-surface border border-app-border rounded text-xs text-navy-ink disabled:opacity-60"
+                />
               </div>
             </div>
 
             <div className="flex justify-end pt-2 border-t border-app-border">
-              <Button variant="outline" size="sm" onClick={() => setViewingIncident(null)}>
+              <Button variant="outline" size="sm" onClick={() => setViewingId(null)}>
                 Close Window
               </Button>
             </div>

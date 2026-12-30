@@ -4,6 +4,8 @@ import { useAuth } from '../../context/AuthContext';
 import { apiFetch } from '../../lib/api';
 import { supabase } from '../../lib/supabase';
 import { onSOSEvent } from '../../lib/broadcast';
+import { SOSLoadError } from '../../components/common/SOSLoadError';
+import { NoPinNote } from '../../components/common/SOSLocation';
 import { FloodMap, Layers, Legend } from '../../components/map';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, Badge, Button, Toast } from '../../components/ui';
 import { HYDERABAD_CENTER } from '../../data/mockData';
@@ -30,6 +32,7 @@ export const ResponderDashboard = () => {
 
   const [incidents, setIncidents] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
   const [toast, setToast] = useState(null);
 
   // Online / Offline Availability Toggle (Requirement 1)
@@ -38,7 +41,7 @@ export const ResponderDashboard = () => {
 
   // Notifications Bell State (Requirement 1)
   const [showNotificationTray, setShowNotificationTray] = useState(false);
-  const [unreadNotifications, setUnreadNotifications] = useState(2);
+  const [unreadNotifications, setUnreadNotifications] = useState(0);
 
   // Map Layer State
   const [layers, setLayers] = useState({
@@ -85,9 +88,11 @@ export const ResponderDashboard = () => {
         knownIdsRef.current = new Set(list.map((i) => i.id));
         initialLoadRef.current = false;
         setIncidents(list);
+        setLoadError(null);
       }
     } catch (err) {
       console.warn('Could not query incidents:', err.message);
+      setLoadError(err.message);
     } finally {
       setLoading(false);
     }
@@ -187,12 +192,13 @@ export const ResponderDashboard = () => {
   const criticalCount = incidents.filter((i) => i.priority === 'critical' && i.status !== 'RESOLVED').length;
   const highCount = incidents.filter((i) => i.priority === 'high' && i.status !== 'RESOLVED').length;
   const mediumCount = incidents.filter((i) => (i.priority === 'medium' || i.priority === 'low') && i.status !== 'RESOLVED').length;
-  const resolvedCount = incidents.filter((i) => i.status === 'RESOLVED' || i.status === 'CLOSED').length;
+  const resolvedCount = incidents.filter((i) => i.status === 'RESOLVED').length;
 
-  // My Assigned Incidents (assigned to current user or Inspector Vikram demo)
+  // Mine only, including one that an admin gave me and I have not accepted yet
   const myAssignedIncidents = incidents.filter(
-    (i) => i.assigned_responder_id === user?.id || (user?.email?.includes('vikram') && i.assigned_responder_id)
+    (i) => i.assigned_responder_id === user?.id && i.status !== 'RESOLVED'
   );
+  const newestWaiting = incidents.filter((i) => i.status === 'WAITING').slice(0, 5);
 
   return (
     <div className="space-y-6 max-w-6xl mx-auto pb-16">
@@ -266,14 +272,13 @@ export const ResponderDashboard = () => {
                   </button>
                 </div>
                 <div className="divide-y divide-app-border space-y-1.5 max-h-48 overflow-y-auto">
-                  <div className="pt-1.5">
-                    <p className="font-semibold text-[#B42318]">Critical SOS #FQ1024</p>
-                    <p className="text-[11px] text-muted-text">Musi Riverbed Chaderghat • 4 persons trapped</p>
-                  </div>
-                  <div className="pt-1.5">
-                    <p className="font-semibold text-[#B54708]">High Alert #FQ1025</p>
-                    <p className="text-[11px] text-muted-text">Begumpet Rasoolpura Nala • Medical priority</p>
-                  </div>
+                  {newestWaiting.length === 0 && <p className="pt-1.5 text-muted-text">No SOS is waiting.</p>}
+                  {newestWaiting.map((inc) => (
+                    <Link key={inc.id} to={`/responder/incidents/${inc.id}`} className="block pt-1.5">
+                      <p className="font-semibold text-[#B42318]">{inc.priority?.toUpperCase()} SOS #{inc.id}</p>
+                      <p className="text-[11px] text-muted-text">{inc.address} • {inc.people_count} persons</p>
+                    </Link>
+                  ))}
                 </div>
               </div>
             )}
@@ -295,6 +300,8 @@ export const ResponderDashboard = () => {
           </button>
         </div>
       </div>
+
+      <SOSLoadError error={loadError} onRetry={fetchIncidents} />
 
       {/* 2. Four Tinted Stat Cards (Requirement 1) */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
@@ -373,7 +380,13 @@ export const ResponderDashboard = () => {
         <CardContent className="p-0">
           {myAssignedIncidents.length === 0 ? (
             <div className="p-6 text-center text-xs text-muted-text space-y-2">
-              <p>No active incidents currently assigned to your unit.</p>
+              <p>
+                {loading
+                  ? 'Loading...'
+                  : loadError
+                  ? 'Your incidents could not be loaded.'
+                  : 'No active incidents currently assigned to your unit.'}
+              </p>
               <Link to="/responder/triage">
                 <Button variant="primary" size="sm">
                   Claim Incidents from Triage Queue
@@ -411,11 +424,12 @@ export const ResponderDashboard = () => {
                       <MapPin className="w-3 h-3 shrink-0" />
                       <span className="truncate max-w-md">{inc.address}</span>
                     </p>
+                    <NoPinNote sos={inc} />
                   </div>
 
                   <div className="flex items-center gap-3 sm:text-right shrink-0">
                     <div className="text-[11px] font-mono text-muted-text">
-                      <p className="text-navy-ink font-bold">~{inc.distance_km || '1.2'} km away</p>
+                      {inc.distance_km ? <p className="text-navy-ink font-bold">~{inc.distance_km} km away</p> : null}
                       <p className="text-[10px] text-muted-text flex items-center sm:justify-end gap-1">
                         <Clock className="w-3 h-3" />
                         {new Date(inc.created_at).toLocaleTimeString()}
@@ -430,7 +444,7 @@ export const ResponderDashboard = () => {
                       </Link>
                       <Link to={`/responder/incidents/${inc.id}/update`}>
                         <Button variant="danger" size="sm">
-                          Update Status
+                          {inc.status === 'WAITING' ? 'Accept' : 'Update Status'}
                         </Button>
                       </Link>
                     </div>
@@ -467,6 +481,7 @@ export const ResponderDashboard = () => {
             center={HYDERABAD_CENTER}
             zoom={12}
             userLocation={responderLocation}
+            sosList={incidents.filter((i) => i.status !== 'RESOLVED')}
             onSelect={(type, data) => {
               if (type === 'sos' && data?.id) {
                 navigate(`/responder/incidents/${data.id}`);

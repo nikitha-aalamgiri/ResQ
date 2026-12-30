@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useConnection } from '../../context/ConnectionContext';
 import { useLang } from '../../context/LangContext';
 import { formatSyncTime } from '../../offline/freshness';
+import { useUnsentSOS } from './UnsentSOS';
 import { Wifi, WifiOff, RefreshCw, AlertTriangle, CheckCircle2 } from 'lucide-react';
 
 /**
@@ -15,6 +16,7 @@ export const ConnectionBanner = ({ variant = 'citizen', className = '' }) => {
   const { online, lastSyncAt, syncState, checkReachability, syncNow } = useConnection();
   const { t, lang } = useLang();
   const [isRetrying, setIsRetrying] = useState(false);
+  const hasUnsentSOS = useUnsentSOS().length > 0;
 
   const formattedTime = lastSyncAt ? formatSyncTime(lastSyncAt, lang) : t('offline.neverSynchronized');
 
@@ -80,6 +82,9 @@ export const ConnectionBanner = ({ variant = 'citizen', className = '' }) => {
       </div>
     );
   }
+
+  // "Online - data synchronized" next to NOT SENT YET could look as if the SOS was sent
+  if (hasUnsentSOS) return null;
 
   // 2. Connection Restored / Sync in progress
   if (syncState === 'syncing') {

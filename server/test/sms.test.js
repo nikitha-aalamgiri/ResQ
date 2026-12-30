@@ -29,10 +29,17 @@ import {
   resetRateLimits,
   clearInMemorySmsLogs,
 } from '../src/services/smsNotifications.js';
-import { createSOSRequest, takeSOS, updateSOSStatus } from '../src/services/sosStore.js';
+import { createSOSRequest as saveSOS, takeSOS, updateSOSStatus } from '../src/services/sosStore.js';
+import { freshDb, addPerson } from './helpers/testDb.js';
+import { createFakeSupabase } from './helpers/fakeSupabase.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+// SOS requests come from a real PostgreSQL in memory. SMS logs are still kept by the server.
+const db = await freshDb({ seed: false });
+createFakeSupabase(db).useInThisProcess();
+const createSOSRequest = async (details) => (await saveSOS(details)).data;
 
 // Ensure SMS_PROVIDER is mock for testing
 process.env.SMS_PROVIDER = 'mock';
@@ -180,7 +187,7 @@ async function runAllTests() {
 
   await test('notifySosEvent skips when sms_enabled is false (SMS_DISABLED)', async () => {
     const sosDisabled = await createSOSRequest({
-      citizen_id: 'test-user-disabled',
+      citizen_id: await addPerson(db),
       citizen_name: 'Disabled User',
       citizen_phone: '+91-9849011111',
       priority: 'high',
@@ -200,7 +207,7 @@ async function runAllTests() {
 
   await test('notifySosEvent skips when citizen phone is missing (NO_PHONE)', async () => {
     const sosNoPhone = await createSOSRequest({
-      citizen_id: 'test-user-nophone',
+      citizen_id: await addPerson(db),
       citizen_name: 'No Phone User',
       citizen_phone: '',
       priority: 'high',
@@ -219,7 +226,7 @@ async function runAllTests() {
     resetRateLimits();
 
     const sos = await createSOSRequest({
-      citizen_id: 'user-dedup-test',
+      citizen_id: await addPerson(db),
       citizen_name: 'Dedup Test Citizen',
       citizen_phone: '+91-9849022222',
       priority: 'high',
@@ -240,7 +247,7 @@ async function runAllTests() {
 
   await test('Rate Limiting: blocks dispatch when exceeding 6 SMS in 10 minutes', async () => {
     resetRateLimits();
-    const userId = 'rate-limit-test-user';
+    const userId = await addPerson(db);
 
     const sos = await createSOSRequest({
       citizen_id: userId,
@@ -289,7 +296,7 @@ async function runAllTests() {
 
   await test('Atomic claim conflict: second take produces 409 SOS_ALREADY_TAKEN and sends no SMS', async () => {
     const sos = await createSOSRequest({
-      citizen_id: 'citizen-conflict-test',
+      citizen_id: await addPerson(db),
       citizen_name: 'Citizen Under Risk',
       citizen_phone: '+91-9849044444',
       priority: 'critical',
@@ -301,7 +308,7 @@ async function runAllTests() {
     // First responder claims
     const claim1 = await takeSOS({
       id: sos.id,
-      responderId: 'responder-1',
+      responderId: await addPerson(db, 'responder'),
       responderProfile: { full_name: 'Team Alpha NDRF' },
     });
     assert.strictEqual(claim1.conflict, undefined);
@@ -310,7 +317,7 @@ async function runAllTests() {
     // Second responder tries to claim the same incident
     const claim2 = await takeSOS({
       id: sos.id,
-      responderId: 'responder-2',
+      responderId: await addPerson(db, 'responder'),
       responderProfile: { full_name: 'Team Bravo SDRF' },
     });
 
@@ -320,7 +327,7 @@ async function runAllTests() {
 
   await test('Status update transitions and invalid transition error', async () => {
     const sos = await createSOSRequest({
-      citizen_id: 'citizen-lifecycle-test',
+      citizen_id: await addPerson(db),
       citizen_name: 'Lifecycle Citizen',
       citizen_phone: '+91-9849055555',
       priority: 'critical',
@@ -330,22 +337,23 @@ async function runAllTests() {
     });
 
     // Claim
-    await takeSOS({ id: sos.id, responderId: 'responder-alpha', responderProfile: { full_name: 'Alpha' } });
+    const responderId = await addPerson(db, 'responder');
+    await takeSOS({ id: sos.id, responderId, responderProfile: { full_name: 'Alpha' } });
 
     // Transition to ON_THE_WAY
-    const rWay = await updateSOSStatus({ id: sos.id, nextStatus: 'ON_THE_WAY', responderId: 'responder-alpha' });
+    const rWay = await updateSOSStatus({ id: sos.id, nextStatus: 'ON_THE_WAY', responderId });
     assert.strictEqual(rWay.data.status, 'ON_THE_WAY');
 
     // Transition to ARRIVED
-    const rArrived = await updateSOSStatus({ id: sos.id, nextStatus: 'ARRIVED', responderId: 'responder-alpha' });
+    const rArrived = await updateSOSStatus({ id: sos.id, nextStatus: 'ARRIVED', responderId });
     assert.strictEqual(rArrived.data.status, 'ARRIVED');
 
     // Transition to RESCUED (with shelter)
-    const rRescued = await updateSOSStatus({ id: sos.id, nextStatus: 'RESCUED', responderId: 'responder-alpha' });
+    const rRescued = await updateSOSStatus({ id: sos.id, nextStatus: 'RESCUED', responderId });
     assert.strictEqual(rRescued.data.status, 'RESCUED');
 
     // Invalid transition: going backward from RESCUED to WAITING
-    const rInvalid = await updateSOSStatus({ id: sos.id, nextStatus: 'WAITING', responderId: 'responder-alpha' });
+    const rInvalid = await updateSOSStatus({ id: sos.id, nextStatus: 'WAITING', responderId });
     assert.ok(rInvalid.error);
     assert.strictEqual(rInvalid.code, 'INVALID_STATUS_TRANSITION');
   });

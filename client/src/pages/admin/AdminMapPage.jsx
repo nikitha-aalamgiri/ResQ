@@ -2,10 +2,14 @@ import React, { useState, useRef } from 'react';
 import { FloodMap, Layers, Legend } from '../../components/map';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, Badge, Button, Toast } from '../../components/ui';
 import { HYDERABAD_CENTER } from '../../data/mockData';
+import { useSOSList } from '../../lib/useSOSList';
+import { SOSLoadError } from '../../components/common/SOSLoadError';
 import { ShieldAlert, Radio, Compass, Building2, Bell, CheckCircle2 } from 'lucide-react';
 
 export const AdminMapPage = () => {
   const mapRef = useRef(null);
+  const { incidents, loading, loadError, refresh } = useSOSList();
+  const openSOS = incidents.filter((i) => i.status !== 'RESOLVED');
 
   const [layers, setLayers] = useState({
     zones: true,
@@ -96,6 +100,8 @@ export const AdminMapPage = () => {
         </div>
       </div>
 
+      <SOSLoadError error={loadError} onRetry={refresh} />
+
       {/* Map + Checklist Panel Layout (Admin Version) */}
       <div className="flex flex-col lg:flex-row items-start gap-4">
         {/* Map Canvas */}
@@ -107,6 +113,7 @@ export const AdminMapPage = () => {
             center={HYDERABAD_CENTER}
             zoom={12}
             userLocation={userLocation}
+            sosList={openSOS}
             onSelect={(type, data) => setSelectedItem({ type, data })}
           />
 
@@ -127,6 +134,7 @@ export const AdminMapPage = () => {
           role="admin"
           layers={layers}
           onToggleLayer={handleToggleLayer}
+          sosCount={loading || loadError ? null : openSOS.length}
           className="shrink-0"
         />
       </div>

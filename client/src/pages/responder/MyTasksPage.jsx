@@ -1,8 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
-import { apiFetch } from '../../lib/api';
-import { onSOSEvent } from '../../lib/broadcast';
+import { useSOSList } from '../../lib/useSOSList';
+import { SOSLoadError } from '../../components/common/SOSLoadError';
+import { NoPinNote } from '../../components/common/SOSLocation';
+import { pinOf } from '../../lib/location';
 import {
   Card,
   CardHeader,
@@ -11,8 +13,7 @@ import {
   CardContent,
   Badge,
   Button,
-  EmptyState,
-  Toast
+  EmptyState
 } from '../../components/ui';
 import {
   Radio,
@@ -29,50 +30,17 @@ import {
 } from 'lucide-react';
 
 export const MyTasksPage = () => {
-  const { user, profile } = useAuth();
+  const { user } = useAuth();
   const navigate = useNavigate();
 
-  const [tasks, setTasks] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [toast, setToast] = useState(null);
-
-  const fetchTasks = async () => {
-    try {
-      const res = await apiFetch('/sos');
-      if (res && res.data) {
-        // Filter tasks assigned to current responder or active
-        const myIncidents = res.data.filter((inc) => {
-          return (
-            inc.assigned_responder_id === user?.id ||
-            inc.responder_name === profile?.full_name ||
-            inc.status === 'ACCEPTED' ||
-            inc.status === 'ON_THE_WAY' ||
-            inc.status === 'ARRIVED'
-          );
-        });
-        setTasks(myIncidents);
-      }
-    } catch (err) {
-      console.warn('Failed to load my tasks:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchTasks();
-    const unsubscribe = onSOSEvent((event) => {
-      if (['INCIDENT_ASSIGNED', 'STATUS_UPDATED', 'INCIDENT_CLAIMED'].includes(event.type)) {
-        fetchTasks();
-      }
-    });
-    return unsubscribe;
-  }, []);
+  const { incidents, loading, loadError, refresh: fetchTasks } = useSOSList();
+  // Only my own SOS. One that an admin gave me stays WAITING until I accept it.
+  const tasks = incidents.filter((inc) => inc.assigned_responder_id === user?.id && inc.status !== 'RESOLVED');
 
   const getStatusBadge = (status) => {
     switch (status) {
       case 'WAITING':
-        return <Badge variant="critical">Waiting</Badge>;
+        return <Badge variant="critical">Waiting for You to Accept</Badge>;
       case 'ACCEPTED':
         return <Badge variant="medium">Accepted</Badge>;
       case 'ON_THE_WAY':
@@ -80,8 +48,7 @@ export const MyTasksPage = () => {
       case 'ARRIVED':
         return <Badge variant="teal">Arrived</Badge>;
       case 'RESCUED':
-      case 'RESOLVED':
-        return <Badge variant="low">Rescued / Resolved</Badge>;
+        return <Badge variant="low">Rescued</Badge>;
       default:
         return <Badge variant="neutral">{status}</Badge>;
     }
@@ -89,17 +56,6 @@ export const MyTasksPage = () => {
 
   return (
     <div className="max-w-5xl mx-auto space-y-6 pb-20">
-      {toast && (
-        <div className="fixed bottom-6 right-6 z-50 animate-in fade-in">
-          <Toast
-            title={toast.title}
-            message={toast.message}
-            type={toast.type}
-            onClose={() => setToast(null)}
-          />
-        </div>
-      )}
-
       {/* Header */}
       <div className="bg-surface p-5 rounded-md border border-app-border flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
@@ -132,9 +88,13 @@ export const MyTasksPage = () => {
         </div>
       </div>
 
+      <SOSLoadError error={loadError} onRetry={fetchTasks} />
+
       {/* Tasks List */}
       <div className="space-y-4">
-        {tasks.length === 0 ? (
+        {tasks.length === 0 && (loading || loadError) ? (
+          loading && <p className="text-xs text-muted-text text-center py-6">Loading your tasks...</p>
+        ) : tasks.length === 0 ? (
           <EmptyState
             icon={Radio}
             title="No Active Assignments"
@@ -173,7 +133,7 @@ export const MyTasksPage = () => {
                   </div>
                   <div>
                     <span className="text-muted-text block text-[11px]">Citizen Contact:</span>
-                    <span className="font-mono text-teal-deep">{task.citizen_phone || task.phone || 'Emergency Direct'}</span>
+                    <span className="font-mono text-teal-deep">{task.citizen_phone || 'No phone given'}</span>
                   </div>
                 </div>
 
@@ -183,7 +143,7 @@ export const MyTasksPage = () => {
                     <span className="truncate">{task.address || task.location}</span>
                   </div>
                   <span className="text-[11px] font-mono text-muted-text shrink-0">
-                    GPS: {Number(task.latitude).toFixed(4)}, {Number(task.longitude).toFixed(4)}
+                    {pinOf(task) ? `Pin: ${pinOf(task).map((n) => n.toFixed(4)).join(', ')}` : <NoPinNote sos={task} />}
                   </span>
                 </div>
 
@@ -202,7 +162,7 @@ export const MyTasksPage = () => {
                     </Link>
                     <Link to={`/responder/incidents/${task.id}/update`}>
                       <Button variant="primary" size="sm" icon={ArrowRight}>
-                        Update Status
+                        {task.status === 'WAITING' ? 'Accept' : 'Update Status'}
                       </Button>
                     </Link>
                   </div>

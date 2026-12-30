@@ -131,7 +131,7 @@ export const ResponderProfilePage = () => {
           </div>
           <div className="py-2.5 flex items-center justify-between">
             <span className="text-muted-text">Emergency Hotline Phone:</span>
-            <span className="font-mono font-bold text-teal-deep">{profile?.phone || '+91 94400 11221'}</span>
+            <span className="font-mono font-bold text-teal-deep">{profile?.phone || 'Not given'}</span>
           </div>
           <div className="py-2.5 flex items-center justify-between">
             <span className="text-muted-text">Current Tactical Staging Area:</span>

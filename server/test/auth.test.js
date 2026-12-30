@@ -7,13 +7,7 @@ import './offline-env.js'; // must stay first: no live database in tests
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import net from 'node:net';
-import os from 'node:os';
-import path from 'node:path';
-import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
-
-const serverDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+import { startApi } from './helpers/apiServer.js';
 
 const person = (n, extra = {}) => ({
   id: `aaaaaaaa-0000-0000-0000-00000000000${n}`,
@@ -63,30 +57,19 @@ function fakeSupabase(req, res) {
       const wantsObject = req.headers.accept?.includes('vnd.pgrst.object');
       return send(200, wantsObject ? row || null : row ? [row] : []);
     }
-    if (url.pathname === '/rest/v1/sos_requests' && req.method === 'POST') savedSos.push(JSON.parse(raw));
+    if (url.pathname === '/rest/v1/rpc/create_sos') {
+      const sent = JSON.parse(raw);
+      savedSos.push(sent);
+      return send(200, { result: 'OK', sos: { id: 'FQ1', status: 'WAITING', citizen_phone: sent.p_citizen_phone } });
+    }
     return send(req.method === 'GET' ? 200 : 201, []);
   });
 }
 
-const freePort = () =>
-  new Promise((resolve) => {
-    const probe = net.createServer().listen(0, () => {
-      const { port } = probe.address();
-      probe.close(() => resolve(port));
-    });
-  });
-
 let fake;
 let api;
-let baseUrl;
 
-const call = async (route, token, options = {}) => {
-  const response = await fetch(`${baseUrl}${route}`, {
-    ...options,
-    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-  });
-  return { status: response.status, body: await response.json() };
-};
+const call = (route, token, { method = 'GET', body } = {}) => api.call(method, route, token, body && JSON.parse(body));
 
 const sendSos = (token, extra = {}) =>
   call('/api/sos', token, {
@@ -99,32 +82,11 @@ describe('Login and roles', () => {
     // [::1] on purpose: the server treats "127.0.0.1" and "localhost" as "no database"
     fake = http.createServer(fakeSupabase);
     await new Promise((resolve) => fake.listen(0, '::1', resolve));
-    const port = await freePort();
-    baseUrl = `http://127.0.0.1:${port}`;
-
-    // cwd is a temp folder so that server/.env is not read at all
-    api = spawn(process.execPath, [path.join(serverDir, 'src/index.js')], {
-      cwd: os.tmpdir(),
-      stdio: 'ignore',
-      env: {
-        ...process.env,
-        PORT: String(port),
-        SUPABASE_URL: `http://[::1]:${fake.address().port}`,
-      },
-    });
-
-    for (let i = 0; i < 100; i++) {
-      try {
-        if ((await fetch(`${baseUrl}/api/health`)).ok) return;
-      } catch {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-    }
-    throw new Error('API server did not start');
+    api = await startApi(`http://[::1]:${fake.address().port}`);
   });
 
   after(() => {
-    api?.kill();
+    api?.stop();
     fake?.close();
   });
 
@@ -175,7 +137,7 @@ describe('Login and roles', () => {
     const { status, body } = await sendSos('citizen-token');
     assert.equal(status, 201);
     assert.equal(body.sos.citizen_phone, '');
-    assert.equal(savedSos.at(-1).citizen_phone, '');
+    assert.equal(savedSos.at(-1).p_citizen_phone, '');
   });
 
   it('uses the number typed on the SOS form, and never rejects an SOS over it', async () => {

@@ -2,13 +2,12 @@ import React, { useState, useEffect } from 'react';
 import { NavLink, useNavigate, useLocation, Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useLang } from '../../context/LangContext';
-import { apiFetch } from '../../lib/api';
-import { generateSmsLink, syncOfflineSOSQueue, getOfflineSOSQueue } from '../../lib/offlineStore';
 import { onSOSEvent } from '../../lib/broadcast';
 import { Badge, Button, Toast } from '../ui';
 import { useConnection } from '../../context/ConnectionContext';
 import { ConnectionBanner } from '../common/ConnectionBanner';
 import { OfflinePortalGate } from '../common/OfflinePortalGate';
+import { UnsentSOS } from '../common/UnsentSOS';
 import { PwaUpdatePrompt } from '../common/PwaUpdatePrompt';
 import {
   LogOut,
@@ -48,7 +47,6 @@ export const AppShell = ({ children }) => {
     return typeof navigator !== 'undefined' ? !navigator.onLine : false;
   });
   const [simulatedOffline, setSimulatedOffline] = useState(false);
-  const [offlineSyncMessage, setOfflineSyncMessage] = useState(null);
 
   // Alert Notification State & Badging (Step 8 Requirement 2)
   const [unreadAlertCount, setUnreadAlertCount] = useState(() => {
@@ -93,14 +91,8 @@ export const AppShell = ({ children }) => {
 
   // Monitor network connection
   useEffect(() => {
-    const handleOnline = async () => {
+    const handleOnline = () => {
       setIsOffline(false);
-      // Flush queued offline SOS requests
-      const result = await syncOfflineSOSQueue(apiFetch);
-      if (result.synced > 0) {
-        setOfflineSyncMessage(`Network restored. Synced ${result.synced} offline SOS requests to SEOC dispatch.`);
-        setTimeout(() => setOfflineSyncMessage(null), 5000);
-      }
     };
 
     const handleOffline = () => {
@@ -215,15 +207,6 @@ export const AppShell = ({ children }) => {
 
   const sideNavItems = role === 'admin' ? adminNav : role === 'responder' ? responderNav : [];
 
-  // Generate pre-filled simulated SMS link for offline fallback
-  const smsFallbackLink = generateSmsLink({
-    id: `FQ-OFFLINE-${Date.now().toString().slice(-4)}`,
-    lat: 17.3750,
-    lng: 78.4867,
-    type: 'Trapped in Rising Water',
-    count: 2,
-  });
-
   return (
     <div className="min-h-screen bg-app-bg text-navy-ink font-sans flex flex-col antialiased">
       {/* 1. TOP APP BAR (Allowed gradient: linear-gradient(135deg, #0F2A3D 0%, #1F6F78 100%)) */}
@@ -329,6 +312,9 @@ export const AppShell = ({ children }) => {
 
       {/* Realtime Reachability & Offline Connection Banner (Phase 1) */}
       <ConnectionBanner variant={role === 'citizen' ? 'citizen' : 'compact'} />
+
+      {/* An SOS the server has not confirmed: stays visible on every screen */}
+      <UnsentSOS />
 
       {/* 2. BODY CONTENT WITH RESPONSIVE LAYOUT */}
       <div className="flex-1 flex w-full max-w-7xl mx-auto">

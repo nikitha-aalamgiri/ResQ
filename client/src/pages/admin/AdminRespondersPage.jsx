@@ -77,7 +77,7 @@ export const AdminRespondersPage = () => {
       role: 'Swiftwater Rescue Specialist',
       team: '10th Battalion NDRF',
       status: 'available',
-      phone: '+91 94400 00000',
+      phone: '',
       email: 'responder@resq.gov',
       current_location: 'SEOC Central Depot',
     });

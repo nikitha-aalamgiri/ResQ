@@ -39,7 +39,7 @@ ResQ/
 │   ├── schema.sql              # DDL schema: enums, sequence, tables, updated_at triggers, Realtime
 │   ├── README.md               # Setup guide: exact run order and access rules
 │   ├── rls.sql                 # Row Level Security policies and grants (Citizen, Responder, Admin)
-│   ├── migrations/             # 005 is required; 003 and 004 are already in schema.sql and rls.sql
+│   ├── migrations/             # New project: only 005. Existing project: 006 (see supabase/README.md)
 │   └── seed.sql                # Hyderabad demo data (1 Admin, 3 Responders, 3 Citizens, 6 Zones, etc.)
 │
 ├── data/
@@ -86,7 +86,9 @@ ResQ/
 
 ## 4. Database Setup (Supabase)
 
-Run these files in this order in the Supabase SQL Editor. See [`supabase/README.md`](supabase/README.md) for details, including why `003` and `004` are skipped.
+Run these files in this order in the Supabase SQL Editor. See [`supabase/README.md`](supabase/README.md) for details, including why `003`, `004` and `006` are skipped.
+
+**Already have a database?** Run only `supabase/migrations/006_sos_source_of_truth.sql`, before anything else.
 
 1. **Run Table Schemas & Sequences**:
    Execute the contents of `supabase/schema.sql`.
@@ -99,7 +101,7 @@ Run these files in this order in the Supabase SQL Editor. See [`supabase/README.
    Execute the contents of `supabase/rls.sql`.
    - **Visitor**: No direct database access.
    - **Citizen**: Can read their own profile, SOS requests and SMS logs only.
-   - **Responder**: Can read `open` SOS requests and those assigned to them.
+   - **Responder**: Can read `WAITING` SOS requests and those assigned to them.
    - **Admin**: Can read all profiles, SOS requests and SMS logs.
    - All writes, including every new SOS, and all public safety data go through the API server.
 
@@ -236,9 +238,12 @@ This script provisions or updates the demo citizen with verified phone status (`
 
 ### Automated Testing:
 ```bash
-# Run server test suite (16 tests covering SMS lifecycle, deduplication, rate limits, migrations)
-cd server
+# Run all server and client tests, from the root folder. They use an in-memory PostgreSQL, never your Supabase project.
 npm test
+
+# Test against your REAL Supabase project. Creates test accounts and SOS, then deletes exactly those.
+cd server
+npm run test:live
 
 # Run client internationalization parity audit (English, Telugu, Hindi)
 cd client

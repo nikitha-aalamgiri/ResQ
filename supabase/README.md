@@ -1,8 +1,18 @@
 # ResQ database setup
 
-How to set up the database on a **new** Supabase project.
+How to set up the database on a **new** Supabase project, or update one that already exists.
 
-## Run order
+## Existing project: run migration 006 first
+
+If your project was set up before migration 006, open the **SQL Editor**, paste the whole of `migrations/006_sos_source_of_truth.sql` and run it once. Do this **before** running any other file again.
+
+- It is all or nothing. If any line fails, nothing changes. If the editor then says "current transaction is aborted", run `ROLLBACK;` once and try again.
+- Running it twice changes nothing.
+- If it stops with `MIGRATION_006_STOPPED`, an SOS has the old status `cancelled`, which has no new name. Nothing was changed. Decide what to do with that SOS, then run 006 again.
+- If `schema.sql` stops with `OLD_DATABASE`, you ran it before 006. Nothing was changed. Run 006 first.
+- **Update the server at the same time.** Older server code cannot save an SOS after 006, and the new code cannot save one before it.
+
+## New project: run order
 
 Open **SQL Editor** in Supabase. Paste and run one whole file at a time, in this order:
 
@@ -15,12 +25,14 @@ Open **SQL Editor** in Supabase. Paste and run one whole file at a time, in this
 
 Run steps 1 to 3 in one sitting, before anyone uses the project. Never skip step 3: it switches on row security for `safe_zones`.
 
-Steps 1 to 3 are safe to run again. If you re-run `schema.sql`, run `rls.sql` after it. `seed.sql` can fail on a second run if a demo SOS has changed status since the first.
+All four are safe to run again. If you re-run `schema.sql`, run `rls.sql` after it. A second `seed.sql` keeps the demo SOS as they are now.
 
-## Why 003 and 004 are skipped
+## Why 003, 004 and 006 are skipped on a new project
 
 - **`003_sms_support.sql`**: its contents are already in `schema.sql` and `rls.sql`. Running it now **fails**, because it adds `sms_logs` to realtime a second time.
 - **`004_status_guard.sql`**: its contents are also already in those two files. Running it changes nothing.
+
+- **`006_sos_source_of_truth.sql`**: its contents are already in those two files. Running it changes nothing.
 
 They stay in the folder as history, and the server tests read them.
 
@@ -35,6 +47,8 @@ A browser request must pass two locks: a **GRANT** (may this role touch the tabl
 | `anon` | A visitor in the browser | Nothing. Public data comes through our API. |
 
 - Every SOS is created through our API, never directly in the database.
+- An SOS changes only through four functions: `create_sos`, `claim_sos`, `assign_sos` and `update_sos_status`. Each saves the change and its history row together. Only `service_role` may call them.
+- The `sos-photos` bucket is **public**: anyone who has a photo's link can open it. The links contain a random name.
 - The server must have `SUPABASE_SERVICE_ROLE_KEY` in `server/.env`. Without it the server falls back to the public key, which can read nothing. Never put this key in the client.
 
 ## Making someone a responder or admin

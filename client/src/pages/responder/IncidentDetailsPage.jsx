@@ -5,6 +5,9 @@ import { useLang } from '../../context/LangContext';
 import { apiFetch } from '../../lib/api';
 import { supabase } from '../../lib/supabase';
 import { broadcastSOSEvent } from '../../lib/broadcast';
+import { SOSLoadError } from '../../components/common/SOSLoadError';
+import { NoPinNote } from '../../components/common/SOSLocation';
+import { pinOf } from '../../lib/location';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, Badge, Button, Modal, Toast } from '../../components/ui';
 import {
   AlertTriangle,
@@ -30,11 +33,11 @@ import {
   FileText,
   RefreshCw,
 } from 'lucide-react';
-import { MapContainer, Marker, Popup, Polyline } from 'react-leaflet';
+import { MapContainer, Marker, Popup } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { ResQTileLayer } from '../../lib/mapConfig';
-import { createSOSIcon, createResponderIcon } from '../../components/map/mapIcons';
+import { createSOSIcon } from '../../components/map/mapIcons';
 
 export const IncidentDetailsPage = () => {
   const { id } = useParams();
@@ -44,6 +47,7 @@ export const IncidentDetailsPage = () => {
 
   const [incident, setIncident] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
   const [copied, setCopied] = useState(false);
   const [toast, setToast] = useState(null);
 
@@ -68,15 +72,12 @@ export const IncidentDetailsPage = () => {
       const res = await apiFetch(`/sos/${id}`);
       if (res.success && res.data) {
         setIncident(res.data);
+        setLoadError(null);
       } else {
         throw new Error(res.error || 'Failed to load incident');
       }
     } catch (err) {
-      setToast({
-        title: 'Error Loading Incident',
-        message: err.message,
-        type: 'critical',
-      });
+      setLoadError(err.status === 404 ? null : err.message);
     } finally {
       setLoading(false);
     }
@@ -133,13 +134,13 @@ export const IncidentDetailsPage = () => {
 
   // Copy coordinates to clipboard
   const handleCopyCoords = () => {
-    if (!incident) return;
+    if (!pinOf(incident)) return;
     const coordsText = `${incident.latitude}, ${incident.longitude}`;
     navigator.clipboard.writeText(coordsText);
     setCopied(true);
     setToast({
       title: 'Coordinates Copied',
-      message: `${coordsText} copied to clipboard for GPS navigation`,
+      message: `${coordsText} copied to clipboard for navigation`,
       type: 'low',
     });
     setTimeout(() => setCopied(false), 2500);
@@ -152,7 +153,7 @@ export const IncidentDetailsPage = () => {
       const res = await apiFetch(`/sos/${id}/take`, {
         method: 'PATCH',
         body: JSON.stringify({
-          notes: `Assigned to ${profile?.full_name || 'Responder Unit'} (${profile?.agency_name || '10th Battalion NDRF'})`,
+          notes: `Accepted by ${profile?.full_name || 'responder'}`,
         }),
       });
 
@@ -172,15 +173,12 @@ export const IncidentDetailsPage = () => {
         fetchIncident();
       }
     } catch (err) {
-      // Handles 409 Conflict gracefully per prompt requirements
-      const isConflict = err.status === 409 || err.message?.includes('already assigned');
       setToast({
-        title: isConflict ? 'Incident Already Assigned' : 'Claim Failed',
-        message: isConflict
-          ? `Incident already assigned to ${err.data?.assigned_to || 'another rescue unit'}`
-          : err.message || 'Another responder has already claimed this incident.',
-        type: isConflict ? 'high' : 'critical',
+        title: err.status === 409 ? 'Incident Already Assigned' : 'Claim Failed',
+        message: err.message,
+        type: err.status === 409 ? 'high' : 'critical',
       });
+      fetchIncident(); // show who has it now
     } finally {
       setTaking(false);
     }
@@ -235,7 +233,15 @@ export const IncidentDetailsPage = () => {
     return (
       <div className="max-w-xl mx-auto p-6 bg-surface border border-app-border rounded-md text-center space-y-4">
         <AlertTriangle className="w-8 h-8 text-[#B42318] mx-auto" />
-        <h3 className="font-bold text-navy-ink">Incident #{id} Not Found</h3>
+        <h3 className="font-bold text-navy-ink">
+          {loadError ? `Incident #${id} could not be loaded` : `Incident #${id} Not Found`}
+        </h3>
+        {loadError && <p className="text-xs text-muted-text">{loadError}</p>}
+        {loadError && (
+          <Button variant="primary" size="sm" onClick={fetchIncident}>
+            {t('sos.tryAgainNow')}
+          </Button>
+        )}
         <Button variant="outline" size="sm" onClick={() => navigate('/responder/triage')}>
           Back to Incidents Queue
         </Button>
@@ -245,8 +251,9 @@ export const IncidentDetailsPage = () => {
 
   const isAssignedToMe = incident.assigned_responder_id === user?.id;
   const isAlreadyAssigned = Boolean(incident.assigned_responder_id) && !isAssignedToMe;
-  const currentCoords = [incident.latitude, incident.longitude];
-  const responderCoords = [17.3780, 78.5020];
+  // An admin gave it to me, but I have not said yes yet
+  const mustAccept = isAssignedToMe && incident.status === 'WAITING';
+  const currentCoords = pinOf(incident); // null: the citizen gave only an address
 
   return (
     <div className="max-w-5xl mx-auto space-y-5 pb-16">
@@ -308,7 +315,7 @@ export const IncidentDetailsPage = () => {
         {/* Action Buttons */}
         <div className="flex items-center gap-2">
           {/* Assign to Me Button */}
-          {!isAssignedToMe && (
+          {(!isAssignedToMe || mustAccept) && (
             <Button
               variant="primary"
               size="sm"
@@ -317,7 +324,7 @@ export const IncidentDetailsPage = () => {
               loading={taking}
               disabled={taking || isAlreadyAssigned}
             >
-              {isAlreadyAssigned ? 'Assigned to Other Unit' : 'Assign to Me'}
+              {isAlreadyAssigned ? 'Assigned to Other Unit' : mustAccept ? 'Accept Assignment' : 'Assign to Me'}
             </Button>
           )}
 
@@ -346,6 +353,8 @@ export const IncidentDetailsPage = () => {
           </Link>
         </div>
       </div>
+
+      <SOSLoadError error={loadError} onRetry={fetchIncident} />
 
       {/* Tab Switcher: Incident Dossier & SMS Log */}
       <div className="flex items-center gap-2 border-b border-app-border pb-2">
@@ -390,14 +399,14 @@ export const IncidentDetailsPage = () => {
         {/* Left 2 Cols: Incident Info & Media */}
         <div className="lg:col-span-2 space-y-5">
           {/* Step 7: Recommended Shelter after RESCUED */}
-          {(incident.status === 'RESCUED' || incident.status === 'RESOLVED' || incident.recommended_shelter) && (
+          {incident.recommended_shelter && (
             <Card className="border-[#C3E4D1] bg-[#FAFDFB]">
               <CardHeader className="bg-[#EDF6F1] py-2.5 border-b border-[#C3E4D1]">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <Building2 className="w-4 h-4 text-[#3B7A57]" />
                     <CardTitle className="text-sm font-mono text-navy-ink">
-                      Recommended Shelter: {incident.recommended_shelter?.name || incident.shelter_name || 'LB Stadium Relief Camp'}
+                      Recommended Shelter: {incident.recommended_shelter.name}
                     </CardTitle>
                   </div>
                   <Badge variant="teal" size="sm">
@@ -407,13 +416,13 @@ export const IncidentDetailsPage = () => {
               </CardHeader>
               <CardContent className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
                 <div>
-                  <p className="text-muted-text">{incident.recommended_shelter?.address || 'Fateh Maidan Road, Basheer Bagh, Hyderabad'}</p>
+                  <p className="text-muted-text">{incident.recommended_shelter.address}</p>
                   <p className="text-[11px] font-mono text-[#3B7A57] mt-0.5">
-                    Available beds: {incident.recommended_shelter?.spare_capacity || 320} • ~{incident.recommended_shelter?.drive_time_mins || 8} min drive
+                    Available beds: {incident.recommended_shelter.spare_capacity ?? '–'} • ~{incident.recommended_shelter.drive_time_mins ?? '–'} min drive
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
-                  <Link to={`/citizen/route?shelter=${incident.recommended_shelter?.id || 'sh-hyd-02'}`}>
+                  <Link to={`/citizen/route?shelter=${incident.recommended_shelter.id}`}>
                     <Button variant="primary" size="sm" icon={Navigation}>
                       Navigate to Shelter
                     </Button>
@@ -432,7 +441,7 @@ export const IncidentDetailsPage = () => {
           <Card className="border-app-border">
             <CardHeader className="bg-[#FAF9F6] py-3">
               <CardTitle className="text-sm">Incident Information</CardTitle>
-              <CardDescription>Verified telemetry from citizen distress signal</CardDescription>
+              <CardDescription>What the citizen sent. The place may be a pin put on the map by hand.</CardDescription>
             </CardHeader>
             <CardContent className="p-4 divide-y divide-app-border text-xs">
               <div className="py-2.5 flex justify-between items-center">
@@ -459,20 +468,24 @@ export const IncidentDetailsPage = () => {
 
               {/* Coordinates with Copy Icon (Requirement 3) */}
               <div className="py-2.5 flex justify-between items-center">
-                <span className="text-muted-text font-medium">GPS Coordinates:</span>
-                <div className="flex items-center gap-2">
-                  <span className="font-mono text-navy-ink font-semibold">
-                    {incident.latitude.toFixed(4)}, {incident.longitude.toFixed(4)}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleCopyCoords}
-                    className="p-1 rounded hover:bg-app-bg text-muted-text hover:text-navy-ink transition-colors"
-                    title="Copy Coordinates"
-                  >
-                    {copied ? <Check className="w-4 h-4 text-[#3B7A57]" /> : <Copy className="w-4 h-4" />}
-                  </button>
-                </div>
+                <span className="text-muted-text font-medium">Map Pin:</span>
+                {currentCoords ? (
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-navy-ink font-semibold">
+                      {incident.latitude.toFixed(4)}, {incident.longitude.toFixed(4)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCopyCoords}
+                      className="p-1 rounded hover:bg-app-bg text-muted-text hover:text-navy-ink transition-colors"
+                      title="Copy Coordinates"
+                    >
+                      {copied ? <Check className="w-4 h-4 text-[#3B7A57]" /> : <Copy className="w-4 h-4" />}
+                    </button>
+                  </div>
+                ) : (
+                  <NoPinNote sos={incident} />
+                )}
               </div>
 
               <div className="py-2.5 flex justify-between items-start gap-4">
@@ -545,45 +558,38 @@ export const IncidentDetailsPage = () => {
               </Link>
             </CardHeader>
             <CardContent className="p-0 relative">
-              <div className="h-56 w-full">
-                <MapContainer
-                  center={currentCoords}
-                  zoom={13}
-                  scrollWheelZoom={false}
-                  style={{ height: '100%', width: '100%' }}
-                >
-                  <ResQTileLayer />
-                  <Marker position={currentCoords} icon={createSOSIcon(incident.priority || 'critical')}>
-                    <Popup>
-                      <div className="text-xs">
-                        <p className="font-bold text-navy-ink">Distress: #{incident.id}</p>
-                        <p className="text-muted-text text-[11px]">{incident.address}</p>
-                      </div>
-                    </Popup>
-                  </Marker>
-                  <Marker position={responderCoords} icon={createResponderIcon()}>
-                    <Popup>
-                      <div className="text-xs font-bold text-teal-deep">Your Base Location</div>
-                    </Popup>
-                  </Marker>
-                  <Polyline
-                    positions={[currentCoords, responderCoords]}
-                    color="#1F6F78"
-                    dashArray="6, 8"
-                    weight={2}
-                  />
-                </MapContainer>
-              </div>
-              <div className="p-2.5 bg-surface border-t border-app-border text-[11px] flex items-center justify-between font-mono text-muted-text">
-                <div className="flex items-center gap-2">
-                  <span>Dist: ~2.4 km</span>
-                  <span className="text-teal-deep font-semibold">ETA: ~9 mins</span>
+              {currentCoords ? (
+                <div className="h-56 w-full">
+                  <MapContainer
+                    center={currentCoords}
+                    zoom={13}
+                    scrollWheelZoom={false}
+                    style={{ height: '100%', width: '100%' }}
+                  >
+                    <ResQTileLayer />
+                    <Marker position={currentCoords} icon={createSOSIcon(incident.priority || 'critical')}>
+                      <Popup>
+                        <div className="text-xs">
+                          <p className="font-bold text-navy-ink">Distress: #{incident.id}</p>
+                          <p className="text-muted-text text-[11px]">{incident.address}</p>
+                        </div>
+                      </Popup>
+                    </Marker>
+                  </MapContainer>
                 </div>
-                <Link to={`/responder/incidents/${incident.id}/navigate`}>
+              ) : (
+                <div className="p-4 space-y-2 text-xs text-navy-ink bg-[#FEF6EE]">
+                  <NoPinNote sos={incident} />
+                  <p className="font-semibold">{incident.address}</p>
+                </div>
+              )}
+              <div className="p-2.5 bg-surface border-t border-app-border text-[11px] flex items-center justify-between font-mono text-muted-text">
+                <span>{currentCoords ? currentCoords.map((n) => n.toFixed(4)).join(', ') : 'No pin'}</span>
+                {currentCoords && <Link to={`/responder/incidents/${incident.id}/navigate`}>
                   <Button variant="ghost" size="sm" icon={Navigation} className="text-xs text-teal-deep font-semibold h-7 px-2">
                     Tactical Route
                   </Button>
-                </Link>
+                </Link>}
               </div>
             </CardContent>
           </Card>

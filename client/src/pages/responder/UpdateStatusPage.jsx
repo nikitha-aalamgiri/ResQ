@@ -3,6 +3,8 @@ import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useLang } from '../../context/LangContext';
 import { apiFetch } from '../../lib/api';
+import { pinOf } from '../../lib/location';
+import { NoPinNote } from '../../components/common/SOSLocation';
 import { broadcastSOSEvent } from '../../lib/broadcast';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, Badge, Button, Modal, Toast, PhotoPicker } from '../../components/ui';
 import {
@@ -28,12 +30,21 @@ import {
 } from 'lucide-react';
 
 const STEPPER_STAGES = [
-  { id: 'ACCEPTED', label: 'Assigned', step: 1 },
+  { id: 'ACCEPTED', label: 'Accepted', step: 1 },
   { id: 'ON_THE_WAY', label: 'On the way', step: 2 },
   { id: 'ARRIVED', label: 'Arrived', step: 3 },
   { id: 'RESCUED', label: 'Rescued', step: 4 },
   { id: 'RESOLVED', label: 'Closed', step: 5 },
 ];
+
+// The only status that may follow each status
+const NEXT_STATUS = {
+  WAITING: 'ACCEPTED',
+  ACCEPTED: 'ON_THE_WAY',
+  ON_THE_WAY: 'ARRIVED',
+  ARRIVED: 'RESCUED',
+  RESCUED: 'RESOLVED',
+};
 
 export const UpdateStatusPage = () => {
   const { id } = useParams();
@@ -43,13 +54,14 @@ export const UpdateStatusPage = () => {
 
   const [incident, setIncident] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
   const [selectedAction, setSelectedAction] = useState('');
   const [notes, setNotes] = useState('');
 
   const [recommendedShelter, setRecommendedShelter] = useState(null);
   const [loadingShelter, setLoadingShelter] = useState(false);
 
-  // Photo Upload State (Supports multi-photo up to 4)
+  // Photo Upload State (one per update)
   const [photos, setPhotos] = useState([]);
 
   // Irreversible confirmation modal state
@@ -63,16 +75,8 @@ export const UpdateStatusPage = () => {
       if (res.success && res.data) {
         setIncident(res.data);
         const current = String(res.data.status).toUpperCase();
-        // Pre-select default next valid step
-        if (current === 'ACCEPTED' || current === 'WAITING') {
-          setSelectedAction('ON_THE_WAY');
-        } else if (current === 'ON_THE_WAY') {
-          setSelectedAction('ARRIVED');
-        } else if (current === 'ARRIVED') {
-          setSelectedAction('RESCUED');
-        } else if (current === 'RESCUED') {
-          setSelectedAction('RESOLVED');
-        }
+        setLoadError(null);
+        setSelectedAction(NEXT_STATUS[current] || '');
 
         if (res.data.recommended_shelter) {
           setRecommendedShelter(res.data.recommended_shelter);
@@ -81,19 +85,16 @@ export const UpdateStatusPage = () => {
         }
       }
     } catch (err) {
-      setToast({
-        title: 'Error Loading Incident',
-        message: err.message,
-        type: 'critical',
-      });
+      setLoadError(err.message);
     } finally {
       setLoading(false);
     }
   };
 
   const fetchNearestShelter = async (incData) => {
-    const lat = incData?.latitude || 17.3850;
-    const lng = incData?.longitude || 78.4867;
+    const pin = pinOf(incData);
+    if (!pin) return; // nearest to what? Do not guess
+    const [lat, lng] = pin;
     const count = incData?.people_count || 1;
     setLoadingShelter(true);
     try {
@@ -124,7 +125,6 @@ export const UpdateStatusPage = () => {
           status: selectedAction,
           note: notes,
           photo: photos[0] || null,
-          photos: photos,
           shelterId: recommendedShelter?.id || incident?.shelter_id || incident?.recommended_shelter?.id,
         }),
       });
@@ -153,11 +153,18 @@ export const UpdateStatusPage = () => {
           });
         }
 
-        setToast({
-          title: 'Status Updated',
-          message: `Incident ${id} updated to ${selectedAction}`,
-          type: 'low',
-        });
+        const photoLost = res.photo_saved === false;
+        setToast(
+          photoLost
+            ? {
+                title: 'Status Saved, Photo NOT Saved',
+                message: `Incident ${id} is now ${selectedAction}, but the photo could not be saved.`,
+                type: 'high',
+              }
+            : { title: 'Status Updated', message: `Incident ${id} updated to ${selectedAction}`, type: 'low' }
+        );
+        setPhotos([]);
+        setNotes('');
 
         if (selectedAction === 'RESCUED') {
           // If moved to RESCUED, stay and display the recommended shelter
@@ -175,17 +182,19 @@ export const UpdateStatusPage = () => {
         } else {
           setTimeout(() => {
             navigate(`/responder/incidents/${id}`);
-          }, 1000);
+          }, photoLost ? 5000 : 1000);
         }
       }
     } catch (err) {
-      const errKey = err.data?.code || err.data?.error || err.code || err.message;
-      const localizedError = t(`errors.${errKey}`) || err.message || t('errors.generic');
+      const errKey = `errors.${err.data?.code}`;
+      const translated = t(errKey); // gives the key back if there is no translation
+      const localizedError = translated !== errKey ? translated : err.message || t('errors.generic');
       setToast({
-        title: t('common.error') || 'Status Update Failed',
+        title: 'Status NOT Saved',
         message: localizedError,
         type: 'critical',
       });
+      fetchIncident(); // show what the database really has
     } finally {
       setIsSubmitting(false);
       setShowConfirmModal(false);
@@ -218,7 +227,10 @@ export const UpdateStatusPage = () => {
   if (!incident) {
     return (
       <div className="max-w-md mx-auto p-6 bg-surface border border-app-border rounded-md text-center">
-        <p className="text-xs text-muted-text">Incident #{id} not found.</p>
+        <p className="text-xs text-muted-text">{loadError || `Incident #${id} not found.`}</p>
+        <Button variant="outline" size="sm" className="mt-3" onClick={fetchIncident}>
+          {t('sos.tryAgainNow')}
+        </Button>
       </div>
     );
   }
@@ -226,33 +238,18 @@ export const UpdateStatusPage = () => {
   const currentStatus = String(incident.status).toUpperCase();
 
   // Calculate current stage index for stepper (1 to 5)
-  const currentStageIndex = (() => {
-    switch (currentStatus) {
-      case 'WAITING':
-      case 'OPEN':
-        return 0;
-      case 'ACCEPTED':
-        return 1;
-      case 'ON_THE_WAY':
-        return 2;
-      case 'ARRIVED':
-        return 3;
-      case 'RESCUED':
-        return 4;
-      case 'RESOLVED':
-      case 'CLOSED':
-        return 5;
-      default:
-        return 1;
-    }
-  })();
+  const currentStageIndex = STEPPER_STAGES.find((s) => s.id === currentStatus)?.step || 0;
+  const isMine = incident.assigned_responder_id === user?.id || profile?.role === 'admin';
 
   // Filter allowed actions based strictly on single valid next sequential step (Step 4 Requirement 2)
   const getAllowedActions = () => {
     const list = [];
-    if (currentStatus === 'WAITING' || currentStatus === 'ACCEPTED' || currentStatus === 'OPEN' || currentStatus === 'ASSIGNED') {
+    if (!isMine || !incident.assigned_responder_id) return list; // the server would refuse it
+    if (currentStatus === 'WAITING') {
+      list.push({ id: 'ACCEPTED', label: 'Accept this SOS', color: 'bg-teal-deep text-white hover:bg-teal-deep/90', type: 'primary' });
+    } else if (currentStatus === 'ACCEPTED') {
       list.push({ id: 'ON_THE_WAY', label: t('status.on_the_way') || 'On the way', color: 'bg-teal-deep text-white hover:bg-teal-deep/90', type: 'primary' });
-    } else if (currentStatus === 'ON_THE_WAY' || currentStatus === 'IN_PROGRESS') {
+    } else if (currentStatus === 'ON_THE_WAY') {
       list.push({ id: 'ARRIVED', label: t('responder.markArrived') || 'Confirm Arrival On-Site', color: 'bg-teal-deep text-white hover:bg-teal-deep/90', type: 'primary' });
     } else if (currentStatus === 'ARRIVED') {
       list.push({ id: 'RESCUED', label: t('responder.markRescued') || 'Confirm Victims Extracted', color: 'bg-[#3B7A57] text-white hover:bg-[#2F6145]', type: 'primary' });
@@ -297,6 +294,7 @@ export const UpdateStatusPage = () => {
             <p className="text-[11px] text-muted-text mt-0.5">
               Citizen: {incident.citizen_name} • {incident.address}
             </p>
+            <NoPinNote sos={incident} />
           </div>
         </div>
       </div>
@@ -384,10 +382,10 @@ export const UpdateStatusPage = () => {
 
                   <div className="flex items-center gap-3 font-mono text-xs text-navy-ink">
                     <span className="bg-surface px-2.5 py-1 rounded border border-app-border">
-                      {recommendedShelter.distance_km || '2.4'} km away
+                      {recommendedShelter.distance_km ?? '–'} km away
                     </span>
                     <span className="bg-surface px-2.5 py-1 rounded border border-app-border text-teal-deep font-semibold">
-                      ~{recommendedShelter.drive_time_mins || 10} min drive
+                      ~{recommendedShelter.drive_time_mins ?? '–'} min drive
                     </span>
                   </div>
                 </div>
@@ -451,7 +449,11 @@ export const UpdateStatusPage = () => {
               </>
             ) : (
               <div className="py-3 text-center text-xs text-muted-text font-mono">
-                {loadingShelter ? 'Locating nearest open shelter with available capacity...' : 'No open shelter available currently.'}
+                {loadingShelter
+                  ? 'Locating nearest open shelter with available capacity...'
+                  : pinOf(incident)
+                  ? 'No open shelter available currently.'
+                  : 'The nearest shelter is not known, because this SOS has no map pin. Choose one from the directory.'}
               </div>
             )}
           </CardContent>
@@ -468,7 +470,7 @@ export const UpdateStatusPage = () => {
         </CardHeader>
         <CardContent className="p-5 space-y-5">
           {/* Near Location Hint (Step 2 Requirement 2) */}
-          {(currentStatus === 'ON_THE_WAY' || currentStatus === 'IN_PROGRESS') && (
+          {(currentStatus === 'ON_THE_WAY') && (
             <div className="p-3 bg-[#F0F7F7] border border-[#C4DCDE] rounded-md flex items-center gap-2.5 text-xs text-teal-deep animate-in fade-in">
               <Navigation className="w-4 h-4 shrink-0 text-teal-deep" />
               <span className="font-semibold">
@@ -482,7 +484,16 @@ export const UpdateStatusPage = () => {
             <label className="block text-xs font-semibold text-navy-ink uppercase tracking-wider mb-2">
               Action Status Choice
             </label>
-            {allowedActions.length === 0 ? (
+            {allowedActions.length === 0 && currentStatus !== 'RESOLVED' ? (
+              <div className="p-4 bg-[#FEF6EE] border border-[#FADCC3] rounded text-xs text-[#B54708] flex items-center gap-2">
+                <AlertTriangle className="w-5 h-5 shrink-0" />
+                <span>
+                  {incident.assigned_responder_id
+                    ? 'This SOS is assigned to another responder. Only they can change its status.'
+                    : 'Nobody has taken this SOS yet. Claim it on the incident page first.'}
+                </span>
+              </div>
+            ) : allowedActions.length === 0 ? (
               <div className="p-4 bg-[#EDF6F1] border border-[#C3E4D1] rounded text-xs text-[#3B7A57] flex items-center gap-2">
                 <CheckCircle2 className="w-5 h-5 shrink-0" />
                 <span>This incident has completed all operational stages and is marked Resolved.</span>
@@ -529,15 +540,14 @@ export const UpdateStatusPage = () => {
             />
           </div>
 
-          {/* Photo Upload with PhotoPicker (Multi-photo mode, max 4 photos) */}
+          {/* Photo Upload with PhotoPicker (one photo per update: the server keeps one) */}
           <PhotoPicker
             multiple
-            maxPhotos={4}
-            maxSizeMB={5}
+            maxPhotos={1}
             value={photos}
             onChange={setPhotos}
-            label="Attach On-Scene Evidence Photos (Optional)"
-            helperText="Capture with field camera or upload up to 4 scene photos for emergency documentation."
+            label="Attach On-Scene Evidence Photo (Optional)"
+            helperText="Capture with field camera or upload one scene photo for emergency documentation."
           />
 
           {/* Submit Update Button (Requirement 4) */}

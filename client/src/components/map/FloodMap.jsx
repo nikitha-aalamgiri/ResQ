@@ -11,6 +11,7 @@ import {
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { ResQTileLayer, normalizeLatLng, HYDERABAD_BOUNDS } from '../../lib/mapConfig';
+import { useLang } from '../../context/LangContext';
 
 import {
   HYDERABAD_CENTER,
@@ -18,7 +19,6 @@ import {
   SHELTERS,
   HOSPITALS,
   BLOCKED_ROADS,
-  SOS_INCIDENTS,
   RESCUE_TEAMS
 } from '../../data/mockData';
 import {
@@ -115,9 +115,11 @@ export const FloodMap = forwardRef(({
   zoom = 12,
   userLocation = null,
   onSelect = null,
+  sosList = [], // Real SOS from the server. Only responder and admin pages pass it.
   className = '',
   initialFitBounds = true,
 }, ref) => {
+  const { t } = useLang();
   const [mapInstance, setMapInstance] = useState(null);
   const [flyToTarget, setFlyToTarget] = useState(null);
 
@@ -149,7 +151,8 @@ export const FloodMap = forwardRef(({
   const activeShelters = layers.shelters !== false ? SHELTERS : [];
   const activeHospitals = layers.hospitals !== false ? HOSPITALS : [];
   const activeRoads = layers.roads !== false ? BLOCKED_ROADS : [];
-  const activeSos = layers.sos !== false ? SOS_INCIDENTS : [];
+  const activeSos = layers.sos !== false ? sosList : [];
+  const withoutPin = activeSos.filter((sos) => sos.status !== 'RESOLVED' && !normalizeLatLng(sos)).length;
   const activeResponders = layers.responders !== false ? RESCUE_TEAMS : [];
 
   return (
@@ -443,29 +446,29 @@ export const FloodMap = forwardRef(({
                   </div>
                   <div>
                     <h4 className="font-bold text-navy-ink text-sm leading-tight">
-                      {incident.type || incident.emergency_type}
+                      {incident.emergency_type}
                     </h4>
-                    <p className="text-[11px] text-muted-text mt-0.5">{incident.location || incident.address}</p>
+                    <p className="text-[11px] text-muted-text mt-0.5">{incident.address}</p>
                   </div>
 
                   <div className="p-2 rounded bg-app-bg border border-app-border text-[11px] space-y-1">
                     <div className="flex justify-between">
                       <span className="text-muted-text">Citizen:</span>
-                      <span className="font-medium text-navy-ink">{incident.citizen || incident.citizen_name || 'Citizen'}</span>
+                      <span className="font-medium text-navy-ink">{incident.citizen_name || 'Citizen'}</span>
                     </div>
                     <div className="flex justify-between font-mono">
                       <span className="text-muted-text">Trapped:</span>
-                      <span className="font-bold text-navy-ink">{incident.people || incident.people_count || 1} Persons</span>
+                      <span className="font-bold text-navy-ink">{incident.people_count || 1} Persons</span>
                     </div>
                     <div className="flex justify-between">
                       <span className="text-muted-text">Assigned:</span>
-                      <span className="text-teal-deep truncate max-w-[130px]">{incident.assigned || 'Unassigned'}</span>
+                      <span className="text-teal-deep truncate max-w-[130px]">{incident.assigned_responder_id ? incident.responder?.lead || 'Assigned' : 'Unassigned'}</span>
                     </div>
                   </div>
 
-                  {incident.special && (
+                  {incident.special_needs && (
                     <p className="text-[11px] text-[#B42318] bg-[#FDF2F2] p-1.5 rounded">
-                      <strong>Triage Flag:</strong> {incident.special}
+                      <strong>Triage Flag:</strong> {incident.special_needs}
                     </p>
                   )}
 
@@ -581,6 +584,11 @@ export const FloodMap = forwardRef(({
           );
         })()}
       </MapContainer>
+      {withoutPin > 0 && (
+        <p role="status" className="absolute top-2 left-1/2 -translate-x-1/2 z-[1000] w-max max-w-[70%] px-3 py-1.5 rounded border border-[#B54708] bg-[#FEF6EE] text-[11px] font-semibold text-[#7A2E0E]">
+          {t('sos.locationNotOnMap', { count: withoutPin })}
+        </p>
+      )}
     </div>
   );
 });

@@ -1,7 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React from 'react';
 import { Link } from 'react-router-dom';
-import { useAuth } from '../../context/AuthContext';
-import { apiFetch } from '../../lib/api';
+import { useSOSList } from '../../lib/useSOSList';
+import { SOSLoadError } from '../../components/common/SOSLoadError';
 import {
   Card,
   CardHeader,
@@ -24,55 +24,21 @@ import {
 } from 'lucide-react';
 
 export const ResponderReportsPage = () => {
-  const { profile } = useAuth();
-  const [reports, setReports] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const { incidents, loading, loadError, refresh } = useSOSList();
 
-  // Load status updates & triage actions
-  const fetchReportHistory = async () => {
-    try {
-      const res = await apiFetch('/sos');
-      if (res && res.data) {
-        // Build report history from incidents that have notes or status changes
-        const historyList = [];
-        res.data.forEach((inc) => {
-          if (inc.status_log && Array.isArray(inc.status_log)) {
-            inc.status_log.forEach((log) => {
-              historyList.push({
-                incident_id: inc.id,
-                action: log.status,
-                notes: log.notes || `Progressed incident status to ${log.status}`,
-                timestamp: log.changed_at || log.created_at,
-                location: inc.address || inc.location,
-                type: inc.emergency_type || inc.type,
-              });
-            });
-          } else {
-            historyList.push({
-              incident_id: inc.id,
-              action: inc.status,
-              notes: inc.notes || `Dispatched to ${inc.emergency_type || inc.type} distress at ${inc.address || inc.location}`,
-              timestamp: inc.updated_at || inc.created_at,
-              location: inc.address || inc.location,
-              type: inc.emergency_type || inc.type,
-            });
-          }
-        });
-
-        // Sort latest first
-        historyList.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
-        setReports(historyList);
-      }
-    } catch (err) {
-      console.warn('Failed to load report history:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchReportHistory();
-  }, []);
+  // Every saved step of every SOS, newest first
+  const reports = incidents
+    .flatMap((inc) =>
+      (inc.timeline || []).map((log) => ({
+        incident_id: inc.id,
+        action: log.status,
+        notes: log.message,
+        timestamp: log.created_at,
+        location: inc.address,
+        type: inc.emergency_type,
+      }))
+    )
+    .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
 
   return (
     <div className="max-w-5xl mx-auto space-y-6 pb-20">
@@ -95,15 +61,19 @@ export const ResponderReportsPage = () => {
           variant="outline"
           size="sm"
           icon={RotateCcw}
-          onClick={fetchReportHistory}
+          onClick={refresh}
         >
           Refresh Audit Feed
         </Button>
       </div>
 
+      <SOSLoadError error={loadError} onRetry={refresh} />
+
       {/* Reports Feed */}
       <div className="space-y-3">
-        {reports.length === 0 ? (
+        {reports.length === 0 && (loading || loadError) ? (
+          loading && <p className="text-xs text-muted-text text-center py-6">Loading the history...</p>
+        ) : reports.length === 0 ? (
           <EmptyState
             icon={FileText}
             title="No Report History Found"

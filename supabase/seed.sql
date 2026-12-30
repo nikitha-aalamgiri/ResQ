@@ -88,16 +88,32 @@ ON CONFLICT (id) DO UPDATE SET
 
 -- 6. Demo SOS Requests (Explicit IDs FQ1024, FQ1025, FQ1026, FQ1027, FQ1028)
 INSERT INTO sos_requests (id, citizen_id, citizen_name, citizen_phone, priority, status, emergency_type, people_count, special_needs, latitude, longitude, address, landmark, assigned_responder_id, responder_notes) VALUES
-  ('FQ1024', '00000000-0000-0000-0000-000000000005', 'Mohammed Arif', '+91-9849033331', 'critical', 'open', 'Trapped on Terrace / Fast Rising Water', 4, 'Elderly couple (aged 78 and 74) unable to climb stairs without assistance.', 17.3725, 78.5120, 'H.No 3-4-118, Moosarambagh Riverbed Colony', 'Near Old Hanuman Temple by causeway', NULL, NULL),
-  ('FQ1025', '00000000-0000-0000-0000-000000000006', 'Lakshmi Narayana', '+91-9849033332', 'high', 'assigned', 'Medical Distress / Insulin Required', 2, 'Diabetic senior patient needs refrigerated medication and boat evacuation.', 17.3785, 78.4910, 'Flat 202, Al-Madina Heights, Chaderghat', 'Opposite Govt Urdu High School', '00000000-0000-0000-0000-000000000002', 'NDRF Boat 3 deployed from Chaderghat bridge. ETA 12 minutes.'),
-  ('FQ1026', '00000000-0000-0000-0000-000000000007', 'Pooja Sharma', '+91-9849033333', 'critical', 'in_progress', 'Ground Floor Submerged / Infants Present', 5, 'Two infants (4 months, 18 months), infant formula and dry drinking water depleted.', 17.4460, 78.4750, 'Plot 44, Brahmanwadi, Begumpet', 'Behind Old Begumpet Post Office', '00000000-0000-0000-0000-000000000003', 'GHMC DRF Team Alpha on site with high-clearance rescue truck.'),
-  ('FQ1027', NULL, 'K. Ravinder', '+91-9849044444', 'medium', 'open', 'Food & Potable Water Cutoff', 3, 'No electricity since 14 hours, municipal tap water line contaminated.', 17.4030, 78.4060, 'House 12-2-417, Nadeem Colony, Tolichowki', 'Lane adjacent to Shah Hatim lake bund', NULL, NULL),
-  ('FQ1028', NULL, 'G. Venkat', '+91-9849055555', 'low', 'resolved', 'Safe Evacuation Completed', 1, 'Transferred to Kotla Vijaya Bhaskara Reddy Stadium relief shelter.', 17.4380, 78.4350, 'Yousufguda Basti', 'Near Community Hall', '00000000-0000-0000-0000-000000000004', 'Resolved by SDRF Unit 3. Civilian relocated safely to designated relief camp.')
-ON CONFLICT (id) DO UPDATE SET
-  status = EXCLUDED.status,
-  priority = EXCLUDED.priority,
-  assigned_responder_id = EXCLUDED.assigned_responder_id,
-  responder_notes = EXCLUDED.responder_notes;
+  ('FQ1024', '00000000-0000-0000-0000-000000000005', 'Mohammed Arif', '+91-9849033331', 'critical', 'WAITING', 'Trapped on Terrace / Fast Rising Water', 4, 'Elderly couple (aged 78 and 74) unable to climb stairs without assistance.', 17.3725, 78.5120, 'H.No 3-4-118, Moosarambagh Riverbed Colony', 'Near Old Hanuman Temple by causeway', NULL, NULL),
+  ('FQ1025', '00000000-0000-0000-0000-000000000006', 'Lakshmi Narayana', '+91-9849033332', 'high', 'ACCEPTED', 'Medical Distress / Insulin Required', 2, 'Diabetic senior patient needs refrigerated medication and boat evacuation.', 17.3785, 78.4910, 'Flat 202, Al-Madina Heights, Chaderghat', 'Opposite Govt Urdu High School', '00000000-0000-0000-0000-000000000002', 'NDRF Boat 3 deployed from Chaderghat bridge. ETA 12 minutes.'),
+  ('FQ1026', '00000000-0000-0000-0000-000000000007', 'Pooja Sharma', '+91-9849033333', 'critical', 'ON_THE_WAY', 'Ground Floor Submerged / Infants Present', 5, 'Two infants (4 months, 18 months), infant formula and dry drinking water depleted.', 17.4460, 78.4750, 'Plot 44, Brahmanwadi, Begumpet', 'Behind Old Begumpet Post Office', '00000000-0000-0000-0000-000000000003', 'GHMC DRF Team Alpha on site with high-clearance rescue truck.'),
+  ('FQ1027', NULL, 'K. Ravinder', '+91-9849044444', 'medium', 'WAITING', 'Food & Potable Water Cutoff', 3, 'No electricity since 14 hours, municipal tap water line contaminated.', 17.4030, 78.4060, 'House 12-2-417, Nadeem Colony, Tolichowki', 'Lane adjacent to Shah Hatim lake bund', NULL, NULL),
+  ('FQ1028', NULL, 'G. Venkat', '+91-9849055555', 'low', 'RESOLVED', 'Safe Evacuation Completed', 1, 'Transferred to Kotla Vijaya Bhaskara Reddy Stadium relief shelter.', 17.4380, 78.4350, 'Yousufguda Basti', 'Near Community Hall', '00000000-0000-0000-0000-000000000004', 'Resolved by SDRF Unit 3. Civilian relocated safely to designated relief camp.')
+ON CONFLICT (id) DO NOTHING;
+
+-- Every SOS needs at least one history row.
+INSERT INTO sos_status_log (sos_id, status, message, changed_by)
+SELECT s.id, s.status, 'Demo data: history starts here.', s.assigned_responder_id
+FROM sos_requests s
+WHERE NOT EXISTS (SELECT 1 FROM sos_status_log l WHERE l.sos_id = s.id);
+
+-- Move the counter past the highest existing ID. It never moves backwards.
+-- ALTER SEQUENCE is undone by a rollback. setval() would not be.
+DO $$
+DECLARE
+  v_highest bigint;
+  v_next bigint;
+BEGIN
+  SELECT max(substring(id FROM '^FQ([0-9]{1,15})$')::bigint) INTO v_highest FROM public.sos_requests;
+  SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END INTO v_next FROM public.sos_id_seq;
+  IF v_highest >= v_next THEN
+    EXECUTE format('ALTER SEQUENCE public.sos_id_seq RESTART WITH %s', v_highest + 1);
+  END IF;
+END $$;
 
 -- 7. Broadcast Emergency Alerts
 INSERT INTO alerts (id, title, message, severity, affected_areas, is_active, issued_by) VALUES

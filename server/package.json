@@ -8,8 +8,8 @@
     "dev": "node src/index.js",
     "start": "node src/index.js",
     "seed:demo-citizen": "node scripts/seed-demo-citizen.js",
-    "test": "node test/sms.test.js && node test/status_guard.test.js && node test/offline_bundle.test.js && node test/auth.test.js",
-    "test:live": "node test/live/auth.live.test.js"
+    "test": "node test/sms.test.js && node test/status_guard.test.js && node test/offline_bundle.test.js && node test/auth.test.js && node test/migration_006.test.js && node test/sos_api.test.js",
+    "test:live": "node test/live/auth.live.test.js && node test/live/sos.live.test.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.49.1",
@@ -24,6 +24,7 @@
     "zod": "^4.6.5"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.6.4",
     "pg-mem": "^3.0.14"
   }
 }

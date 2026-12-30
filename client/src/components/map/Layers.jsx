@@ -16,6 +16,7 @@ export const Layers = ({
   },
   onToggleLayer,
   onSelectLocation,
+  sosCount = null,
   className = '',
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
@@ -131,7 +132,7 @@ export const Layers = ({
   if (role === 'admin') {
     const adminChecklist = [
       { key: 'zones', label: 'Flood Risk Zones', badge: '6 Zones', color: '#B42318' },
-      { key: 'sos', label: 'SOS Distress Calls', badge: '4 Incidents', color: '#B42318' },
+      { key: 'sos', label: 'SOS Distress Calls', badge: sosCount === null ? '' : `${sosCount} Open`, color: '#B42318' },
       { key: 'responders', label: 'Rescue Teams / Responders', badge: '3 Teams', color: '#1F6F78' },
       { key: 'shelters', label: 'Relief Shelters', badge: '5 Camps', color: '#3B7A57' },
       { key: 'hospitals', label: 'Emergency Hospitals', badge: '3 Centers', color: '#B42318' },

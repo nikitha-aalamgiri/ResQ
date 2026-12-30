@@ -1,7 +1,8 @@
 import React, { useState, useRef } from 'react';
 import { Camera, Upload, X, Image as ImageIcon, AlertCircle } from 'lucide-react';
 import { Button } from './Button';
-import { CameraCapture, compressFrameToJpeg } from './CameraCapture';
+import { CameraCapture } from './CameraCapture';
+import { shrinkPhoto } from '../../lib/photo';
 import { useLang } from '../../context/LangContext';
 
 export const PhotoPicker = ({
@@ -9,7 +10,6 @@ export const PhotoPicker = ({
   onChange,
   multiple = false,
   maxPhotos = 4,
-  maxSizeMB = 5,
   label = null,
   helperText = null,
   disabled = false,
@@ -85,27 +85,9 @@ export const PhotoPicker = ({
       return;
     }
 
-    if (file.size > maxSizeMB * 1024 * 1024) {
-      showToast(
-        t('photo.sizeExceeded') || 'File Too Large',
-        t('photo.sizeExceededDesc', { size: maxSizeMB }) ||
-          `Image exceeds maximum allowed size of ${maxSizeMB}MB.`
-      );
-      if (fileInputRef.current) fileInputRef.current.value = '';
-      return;
-    }
-
+    // Any size is welcome: the photo is made smaller here, before it is sent anywhere
     try {
-      const img = new Image();
-      const reader = new FileReader();
-      reader.onload = (re) => {
-        img.onload = async () => {
-          const compressed = await compressFrameToJpeg(img, 1280, 0.8);
-          handleAddPhoto(compressed.dataUrl);
-        };
-        img.src = re.target.result;
-      };
-      reader.readAsDataURL(file);
+      handleAddPhoto(await shrinkPhoto(file));
     } catch (err) {
       console.error('Failed to process image:', err);
       showToast(
@@ -186,7 +168,7 @@ export const PhotoPicker = ({
           />
 
           <span className="text-[10px] text-muted-text">
-            {t('photo.fileLimit', { size: maxSizeMB }) || `Max ${maxSizeMB}MB · auto-compressed`}
+            {t('photo.fileLimit')}
           </span>
         </div>
       ) : null}

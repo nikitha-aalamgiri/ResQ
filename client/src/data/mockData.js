@@ -287,64 +287,6 @@ export const BLOCKED_ROADS = [
   }
 ];
 
-export const SOS_INCIDENTS = [
-  {
-    id: 'FQ1024',
-    citizen: 'Mohammed Arif',
-    phone: '+91-9849033331',
-    priority: 'critical',
-    status: 'open',
-    type: 'Trapped on Terrace / Fast Rising Water',
-    location: 'Moosarambagh Riverbed Colony',
-    people: 4,
-    lat: 17.3725,
-    lng: 78.5120,
-    special: 'Elderly couple unable to navigate stairs without assistance',
-    assigned: 'Unassigned (Priority Queue)'
-  },
-  {
-    id: 'FQ1025',
-    citizen: 'Lakshmi Narayana',
-    phone: '+91-9849033332',
-    priority: 'high',
-    status: 'assigned',
-    type: 'Medical Distress / Insulin Required',
-    location: 'Chaderghat, Al-Madina Heights',
-    people: 2,
-    lat: 17.3785,
-    lng: 78.4910,
-    special: 'Diabetic patient needs refrigerated medication and boat evacuation',
-    assigned: 'Inspector K. Vikram (NDRF Battalion 10)'
-  },
-  {
-    id: 'FQ1026',
-    citizen: 'Pooja Sharma',
-    phone: '+91-9849033333',
-    priority: 'critical',
-    status: 'in_progress',
-    type: 'Ground Floor Submerged / Infants Present',
-    location: 'Brahmanwadi, Begumpet',
-    people: 5,
-    lat: 17.4460,
-    lng: 78.4750,
-    special: 'Two infants (4mo, 18mo), infant formula and drinking water depleted',
-    assigned: 'Capt. Ananya Rao (GHMC DRF Alpha)'
-  },
-  {
-    id: 'FQ1027',
-    citizen: 'K. Ravinder',
-    phone: '+91-9849044444',
-    priority: 'medium',
-    status: 'open',
-    type: 'Food & Potable Water Cutoff',
-    location: 'Nadeem Colony, Tolichowki',
-    people: 3,
-    lat: 17.4030,
-    lng: 78.4060,
-    special: 'Ground floor waterlogged, drinking water supply contaminated',
-    assigned: 'Unassigned'
-  }
-];
 
 export const RESCUE_TEAMS = [
   {
@@ -385,5 +327,4 @@ export const SEARCH_LOCATIONS = [
   ...SHELTERS.map(s => ({ name: s.name, category: 'Shelter', lat: s.lat, lng: s.lng, data: s })),
   ...HOSPITALS.map(h => ({ name: h.name, category: 'Hospital', lat: h.lat, lng: h.lng, data: h })),
   ...BLOCKED_ROADS.map(r => ({ name: r.name, category: 'Blocked Road', lat: r.lat, lng: r.lng, data: r })),
-  ...SOS_INCIDENTS.map(s => ({ name: `${s.id}: ${s.location}`, category: 'SOS Distress', lat: s.lat, lng: s.lng, data: s })),
 ];

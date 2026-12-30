@@ -3,7 +3,6 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useLang } from '../../context/LangContext';
 import { apiFetch } from '../../lib/api';
-import { broadcastSOSEvent } from '../../lib/broadcast';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, Badge, Button, Input, Toast, PhotoPicker } from '../../components/ui';
 import {
   AlertTriangle,
@@ -25,42 +24,45 @@ import {
   Radio,
   MessageSquare
 } from 'lucide-react';
-import { MapContainer, Marker, useMapEvents } from 'react-leaflet';
-import L from 'leaflet';
+import { Circle, MapContainer, Marker, useMapEvents } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
-import { ResQTileLayer, normalizeLatLng } from '../../lib/mapConfig';
+import { ResQTileLayer, HYDERABAD_CENTER } from '../../lib/mapConfig';
+import { chooseLocation, locationFields, watchGps } from '../../lib/location';
 import { createSOSIcon } from '../../components/map/mapIcons';
-import { queueOfflineSOS, generateSmsLink } from '../../lib/offlineStore';
+import { generateSmsLink } from '../../lib/offlineStore';
+import { newRequestId, submitSOS, SOS_SENT } from '../../lib/sosQueue';
+import { shrinkPhoto } from '../../lib/photo';
+import { Call112Button } from '../../components/common/UnsentSOS';
+import { LocationStatus } from '../../components/common/SOSLocation';
 
-// Leaflet Draggable Pin Controller
-function LocationPickerMarker({ position, onPositionChange }) {
-  const markerRef = useRef(null);
-
-  useMapEvents({
+// The pin. It exists only when there is a real place to show.
+function LocationPin({ position, isGps, onPlace }) {
+  const map = useMapEvents({
     click(e) {
-      onPositionChange([e.latlng.lat, e.latlng.lng]);
+      onPlace([e.latlng.lat, e.latlng.lng]);
+      // The first tap is on a map of the whole city. Move closer, so the pin can be corrected.
+      if (map.getZoom() < 16) map.setView(e.latlng, 16);
     },
   });
 
-  const eventHandlers = {
-    dragend() {
-      const marker = markerRef.current;
-      if (marker != null) {
-        const { lat, lng } = marker.getLatLng();
-        onPositionChange([lat, lng]);
-      }
-    },
-  };
+  // The map follows GPS, but never moves away from a pin the person is placing
+  const [lat, lng] = (isGps && position) || [];
+  useEffect(() => {
+    if (lat !== undefined) map.setView([lat, lng], Math.max(map.getZoom(), 15));
+  }, [map, lat, lng]);
 
-  const customIcon = createSOSIcon('critical');
-
+  if (!position) return null;
   return (
     <Marker
       draggable={true}
-      eventHandlers={eventHandlers}
+      eventHandlers={{
+        dragend(e) {
+          const moved = e.target.getLatLng();
+          onPlace([moved.lat, moved.lng]);
+        },
+      }}
       position={position}
-      ref={markerRef}
-      icon={customIcon}
+      icon={createSOSIcon('critical')}
     />
   );
 }
@@ -130,64 +132,68 @@ export const SendSOSPage = () => {
   const [anyoneInjured, setAnyoneInjured] = useState(false);
   const [specialNeeds, setSpecialNeeds] = useState('');
   const [landmark, setLandmark] = useState('');
-  const [address, setAddress] = useState('Chaderghat Musi River Corridor');
 
   // Photo Upload State
   const [photoPreview, setPhotoPreview] = useState(null);
   const [photoBase64, setPhotoBase64] = useState(null);
   const fileInputRef = useRef(null);
 
-  // Location State (Default to Hyderabad center)
-  const [location, setLocation] = useState([17.3750, 78.4867]);
-  const [locationName, setLocationName] = useState('Chaderghat, Musi River Basin');
-  const [gpsLoading, setGpsLoading] = useState(false);
-  const [gpsError, setGpsError] = useState(null);
+  // Where the person is: a good GPS fix, a pin they placed, or words they typed. Never a guess.
+  const [gps, setGps] = useState({ state: 'locating', position: null, accuracy: null });
+  const [gpsAttempt, setGpsAttempt] = useState(0);
+  const [pin, setPin] = useState(null);
+  const chosen = chooseLocation({ gps, pin, words: landmark });
+  const [lat, lng] = chosen?.position || [];
+  const [zoneName, setZoneName] = useState('');
+  const [locationNeeded, setLocationNeeded] = useState(false);
+  const locationRef = useRef(null);
 
   // Submission State (Double-submit protection)
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [toast, setToast] = useState(null);
-  const [queuedOffline, setQueuedOffline] = useState(null);
+  // Set while the server has NOT confirmed this SOS: { state: 'refused' | 'kept' | 'lost', ... }
+  const [notSent, setNotSent] = useState(null);
+  // One ID for this SOS. Pressing the button again sends the same SOS, not a new one.
+  const requestId = useRef(null);
+  requestId.current ??= newRequestId();
 
-  // Get GPS Location on mount
+  // Sent now, or later from the queue: open the tracking screen of the SOS the server confirmed
   useEffect(() => {
-    if ('geolocation' in navigator) {
-      setGpsLoading(true);
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          const coords = [pos.coords.latitude, pos.coords.longitude];
-          setLocation(coords);
-          setGpsLoading(false);
-          // Query Risk API to auto-fill zone name
-          fetchRisk(coords[0], coords[1]);
-        },
-        (err) => {
-          setGpsLoading(false);
-          setGpsError('GPS permission denied. Please adjust pin manually on map.');
-          fetchRisk(17.3750, 78.4867);
-        },
-        { timeout: 6000 }
-      );
-    } else {
-      fetchRisk(17.3750, 78.4867);
-    }
-  }, []);
+    let timer;
+    const onSent = ({ detail }) => {
+      if (detail.requestId !== requestId.current) return;
+      setNotSent(null);
+      setIsSubmitting(true); // this SOS is done, so the button stays off
+      timer = setTimeout(() => navigate(`/citizen/sos/${detail.sos.id}`), 1200);
+    };
+    window.addEventListener(SOS_SENT, onSent);
+    return () => {
+      window.removeEventListener(SOS_SENT, onSent);
+      clearTimeout(timer);
+    };
+  }, [navigate]);
 
-  const fetchRisk = async (lat, lng) => {
-    try {
-      const data = await apiFetch(`/risk?lat=${lat}&lng=${lng}`);
-      if (data?.zone_name) {
-        setLocationName(data.zone_name);
-        setAddress(data.zone_name);
-      }
-    } catch (err) {
-      // Fallback
-    }
+  // GPS starts as soon as the page opens, so it is usually ready before step 3
+  useEffect(() => watchGps(setGps), [gpsAttempt]);
+
+  const handleUseGps = () => {
+    setPin(null);
+    setGpsAttempt((n) => n + 1);
   };
 
-  const handlePositionChange = (newCoords) => {
-    setLocation(newCoords);
-    fetchRisk(newCoords[0], newCoords[1]);
-  };
+  // The name of the area under the pin. Only for the screen; the server works it out itself.
+  useEffect(() => {
+    setZoneName('');
+    if (lat === undefined) return undefined;
+    let current = true;
+    apiFetch(`/risk?lat=${lat}&lng=${lng}`).then(
+      (data) => current && setZoneName(data?.zone_name || ''),
+      () => {} // the name is not important
+    );
+    return () => {
+      current = false;
+    };
+  }, [lat, lng]);
 
   // Photo File Handling
   const handlePhotoSelect = (e) => {
@@ -223,70 +229,32 @@ export const SendSOSPage = () => {
     }
   };
 
-  // Submit SOS Signal (Step 8: Offline queuing and SMS fallback)
+  // Send the SOS. It counts as sent only when the server answers with an SOS number.
   const handleSendSOS = async () => {
     if (isSubmitting) return; // Double submit protection
+    if (!chosen) {
+      setLocationNeeded(true);
+      locationRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
     setIsSubmitting(true);
+    setNotSent(null);
 
     const payload = {
+      client_request_id: requestId.current,
       type: selectedType,
       people_count: peopleCount,
       anyone_injured: anyoneInjured,
-      latitude: location[0],
-      longitude: location[1],
-      address: address || locationName,
-      landmark: landmark || null,
+      ...locationFields(chosen, landmark),
       special_needs: specialNeeds || null,
       photo: photoBase64 || null,
       phone: phone.trim().slice(0, 30) || null,
     };
 
-    const isOfflineMode = !navigator.onLine || localStorage.getItem('resq_simulated_offline') === 'true';
-    if (isOfflineMode) {
-      const queued = queueOfflineSOS(payload);
-      setQueuedOffline(queued);
-      setIsSubmitting(false);
-      setToast({
-        title: 'Distress Queued Offline',
-        message: 'No internet connection detected. Saved to offline queue; will automatically dispatch upon reconnection.',
-        type: 'high',
-      });
-      return;
-    }
-
-    try {
-      const result = await apiFetch('/sos', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
-
-      if (result.success && result.sos?.id) {
-        broadcastSOSEvent({ type: 'NEW_SOS', sos: result.sos });
-
-        setToast({
-          title: 'SOS Broadcast Sent',
-          message: `Incident ${result.sos.id} queued. Emergency responders alerted.`,
-          type: 'low',
-        });
-
-        // Navigate to status tracking screen
-        setTimeout(() => {
-          navigate(`/citizen/sos/${result.sos.id}`);
-        }, 1200);
-      } else {
-        throw new Error(result.error || 'Failed to trigger SOS');
-      }
-    } catch (err) {
-      console.warn('[SendSOSPage] Network dispatch failed, falling back to local offline queue:', err);
-      const queued = queueOfflineSOS(payload);
-      setQueuedOffline(queued);
-      setIsSubmitting(false);
-      setToast({
-        title: 'Distress Saved to Offline Queue',
-        message: 'Could not reach server. Signal safely queued on device and will transmit when connection returns.',
-        type: 'high',
-      });
-    }
+    const result = await submitSOS({ payload, userId: user?.id, send: apiFetch, shrink: shrinkPhoto });
+    if (result.state === 'sent') return; // the SOS_SENT listener above takes over
+    setNotSent(result);
+    setIsSubmitting(false);
   };
 
   const selectedTypeObj = EMERGENCY_TYPES.find((t) => t.id === selectedType);
@@ -322,6 +290,11 @@ export const SendSOSPage = () => {
           <span className={step === 3 ? 'text-teal-deep font-semibold' : ''}>3. Review & Confirm</span>
         </div>
       </div>
+
+      {/* GPS does not work: say so at once, not only at the last step */}
+      {step < 3 && gps.state !== 'locating' && chosen?.source !== 'gps' && chosen?.source !== 'user' && (
+        <LocationStatus gps={gps} chosen={chosen} canChoose={false} onUseGps={handleUseGps} />
+      )}
 
       {/* STEP 1: SELECT EMERGENCY TYPE */}
       {step === 1 && (
@@ -481,7 +454,6 @@ export const SendSOSPage = () => {
                 }}
                 label="Attach Scene Photo (Optional)"
                 helperText="Helps rescue teams assess water depth, building access, and terrain obstacles."
-                maxSizeMB={5}
               />
 
               {/* Additional Details Textarea */}
@@ -541,16 +513,13 @@ export const SendSOSPage = () => {
           <div>
             <h2 className="text-lg font-bold text-navy-ink">Review & Confirm SOS</h2>
             <p className="text-xs text-muted-text mt-0.5">
-              Confirm your pinpoint location on the map below. Drag or tap marker to refine exact position.
+              Check that the place below is right, then send.
             </p>
           </div>
 
-          {gpsError && (
-            <div className="p-3 bg-[#FEF6EE] border border-[#FADCC3] rounded text-xs text-[#B54708] flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 shrink-0" />
-              <span>{gpsError}</span>
-            </div>
-          )}
+          <div ref={locationRef} className="scroll-mt-20">
+            <LocationStatus gps={gps} chosen={chosen} needed={locationNeeded} onUseGps={handleUseGps} />
+          </div>
 
           {/* Interactive Map Pin Selector (Requirement 6: Handle GPS denied, manual pin) */}
           <Card className="border-app-border overflow-hidden">
@@ -563,31 +532,56 @@ export const SendSOSPage = () => {
                   </CardDescription>
                 </div>
                 <Badge variant="teal" mono size="sm">
-                  {location[0].toFixed(4)}, {location[1].toFixed(4)}
+                  {chosen?.position ? `${lat.toFixed(4)}, ${lng.toFixed(4)}` : t('sos.locationNoPin')}
                 </Badge>
               </div>
             </CardHeader>
             <CardContent className="p-0 relative">
-              <div className="h-56 w-full">
+              <div className="h-56 w-full relative">
                 <MapContainer
-                  center={location}
-                  zoom={14}
+                  center={chosen?.position || gps.position || HYDERABAD_CENTER}
+                  zoom={chosen?.position ? 15 : gps.position ? 13 : 11}
                   scrollWheelZoom={false}
                   style={{ height: '100%', width: '100%' }}
                 >
                   <ResQTileLayer />
-                  <LocationPickerMarker
-                    position={location}
-                    onPositionChange={handlePositionChange}
+                  <LocationPin
+                    position={chosen?.position}
+                    isGps={chosen?.source === 'gps'}
+                    onPlace={setPin}
                   />
+                  {!chosen?.position && gps.position && Number.isFinite(gps.accuracy) && (
+                    <Circle center={gps.position} radius={gps.accuracy} interactive={false} pathOptions={{ color: '#B54708', weight: 1, fillOpacity: 0.1 }} />
+                  )}
                 </MapContainer>
+                {!chosen?.position && (
+                  <p className="absolute top-2 left-14 right-2 z-[1000] pointer-events-none px-3 py-1.5 rounded border border-[#B54708] bg-[#FEF6EE] text-[11px] font-semibold text-[#7A2E0E]">
+                    {t('sos.locationMapOnly')}
+                  </p>
+                )}
               </div>
               <div className="p-3 bg-surface border-t border-app-border text-xs flex items-center justify-between">
-                <span className="font-semibold text-navy-ink truncate">{locationName}</span>
-                <span className="text-[11px] text-muted-text">Pin is draggable</span>
+                <span className="font-semibold text-navy-ink truncate">{zoneName}</span>
+                {chosen?.position && <span className="text-[11px] text-muted-text">Pin is draggable</span>}
               </div>
             </CardContent>
           </Card>
+
+          {/* The other way to say where you are. Not in the way when GPS works. */}
+          {(chosen?.source !== 'gps' || landmark) && (
+            <div>
+              <label htmlFor="sos-place" className="block text-xs font-semibold text-navy-ink uppercase tracking-wider mb-1.5">
+                {t('sos.landmark')}
+              </label>
+              <Input
+                id="sos-place"
+                value={landmark}
+                onChange={(e) => setLandmark(e.target.value)}
+                placeholder={t('sos.landmarkPlaceholder')}
+                className="text-xs font-sans"
+              />
+            </div>
+          )}
 
           {/* Summary Details Card */}
           <Card className="border-app-border">
@@ -632,38 +626,36 @@ export const SendSOSPage = () => {
             </CardContent>
           </Card>
 
-          {/* Queued Offline Status Alert (Step 8 Requirement 5) */}
-          {queuedOffline && (
-            <div className="p-4 rounded-md bg-[#FEF6EE] border border-[#F9DBAF] space-y-3 animate-in fade-in">
+          {/* The server has not confirmed this SOS. Never make this look like success. */}
+          {notSent && (
+            <div role="alert" className="p-4 rounded-md bg-[#FDF2F2] border-2 border-[#B42318] space-y-3 animate-in fade-in">
               <div className="flex items-start gap-3">
-                <AlertTriangle className="w-5 h-5 text-[#B54708] shrink-0 mt-0.5" />
-                <div>
-                  <h4 className="text-xs font-bold text-[#B54708] uppercase tracking-wider font-mono">
-                    Distress Signal Queued Offline ({queuedOffline._queueId})
+                <AlertTriangle className="w-6 h-6 text-[#B42318] shrink-0" />
+                <div className="text-xs text-[#7A271A] space-y-1">
+                  <h4 className="text-lg font-bold text-[#B42318]">
+                    {t(notSent.state === 'kept' ? 'sos.notSentTitle' : 'sos.notSentFinalTitle')}
                   </h4>
-                  <p className="text-xs text-[#93370D] mt-1">
-                    Your emergency request is safely cached in device storage and will automatically dispatch to SEOC Central Command as soon as connectivity is restored.
-                  </p>
+                  <p>{t('sos.notSentBody')}</p>
+                  {notSent.state === 'kept' && <p>{t('sos.notSentKept')}</p>}
+                  {notSent.state === 'lost' && <p>{t('sos.notSentNoRoom')}</p>}
+                  {notSent.state === 'refused' && <p>{t('sos.notSentRefused')} {notSent.message}</p>}
+                  {notSent.item?.photoLeftOut && <p>{t('sos.photoLeftOut')}</p>}
                 </div>
               </div>
-              <div className="pt-2 border-t border-[#F9DBAF] flex flex-col sm:flex-row items-center justify-between gap-3">
-                <span className="text-[11px] text-[#B54708]">
-                  Zero internet data? Send immediate SMS fallback:
-                </span>
-                <a
-                  href={generateSmsLink({
-                    id: queuedOffline._queueId,
-                    lat: location[0],
-                    lng: location[1],
-                    type: selectedTypeObj?.title || selectedType,
-                    count: peopleCount,
-                  })}
-                  className="inline-flex items-center gap-2 px-3 py-2 rounded bg-[#B54708] hover:bg-[#93370D] text-white text-xs font-mono font-semibold shadow-xs"
-                >
-                  <MessageSquare className="w-4 h-4" />
-                  Simulated Fallback: Send SOS by SMS
-                </a>
-              </div>
+              <Call112Button className="w-full" />
+              <a
+                href={generateSmsLink({
+                  id: 'NOT-SENT',
+                  location: chosen,
+                  words: landmark,
+                  type: selectedTypeObj?.title || selectedType,
+                  count: peopleCount,
+                })}
+                className="flex items-center justify-center gap-2 px-3 py-2 rounded border border-[#B42318] text-[#B42318] text-xs font-semibold"
+              >
+                <MessageSquare className="w-4 h-4" />
+                Simulated Fallback: Send SOS by SMS
+              </a>
             </div>
           )}
 
@@ -700,7 +692,7 @@ export const SendSOSPage = () => {
               disabled={isSubmitting}
               className="w-full py-4 text-base font-bold shadow-md bg-[#B42318] hover:bg-[#91180F]"
             >
-              {isSubmitting ? 'Transmitting SOS Signal...' : 'Transmit Emergency SOS Signal'}
+              {isSubmitting ? 'Transmitting SOS Signal...' : notSent ? t('sos.tryAgainNow') : 'Transmit Emergency SOS Signal'}
             </Button>
             <p className="text-[11px] text-center text-muted-text">
               By sending this signal, SEOC Central Command and nearby SDRF/NDRF teams are notified instantly.
@@ -710,8 +702,8 @@ export const SendSOSPage = () => {
               <a
                 href={generateSmsLink({
                   id: `FQ-OFFLINE-${Date.now().toString().slice(-4)}`,
-                  lat: location[0],
-                  lng: location[1],
+                  location: chosen,
+                  words: landmark,
                   type: selectedTypeObj?.title || selectedType,
                   count: peopleCount,
                 })}

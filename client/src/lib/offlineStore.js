@@ -1,7 +1,7 @@
 /**
  * ResQ Offline Data Cache & Synchronization Engine (Step 8)
- * Manages local storage persistence for shelters, contacts, flood zones,
- * and queued offline SOS distress signals.
+ * Manages local storage persistence for shelters, contacts and flood zones.
+ * Unsent SOS requests are in sosQueue.js.
  */
 
 const STORAGE_KEYS = {
@@ -9,7 +9,6 @@ const STORAGE_KEYS = {
   ZONES: 'resq_cache_zones',
   CONTACTS: 'resq_cache_contacts',
   LAST_ROUTE: 'resq_cache_last_route',
-  OFFLINE_SOS_QUEUE: 'resq_offline_sos_queue',
 };
 
 // Fallback Relief Shelters for Offline Mode
@@ -165,14 +164,6 @@ export const DEFAULT_OFFLINE_CONTACTS = [
     agency: 'Greater Hyderabad Municipal Corporation',
     category: 'resource',
     demo: true
-  },
-  {
-    id: 'c-ndrf',
-    name: '10th Battalion NDRF Alpha Tactical Base',
-    number: '+91-94400-11221',
-    agency: 'National Disaster Response Force',
-    category: 'resource',
-    demo: true
   }
 ];
 
@@ -255,87 +246,16 @@ export function saveLastRoute(routeData) {
 }
 
 /**
- * Queue an SOS distress signal while offline
- */
-export function queueOfflineSOS(sosData) {
-  try {
-    const queue = getOfflineSOSQueue();
-    const queuedItem = {
-      ...sosData,
-      _queueId: `offline-${Date.now()}`,
-      queuedAt: new Date().toISOString(),
-    };
-    queue.push(queuedItem);
-    localStorage.setItem(STORAGE_KEYS.OFFLINE_SOS_QUEUE, JSON.stringify(queue));
-    return queuedItem;
-  } catch (e) {
-    return null;
-  }
-}
-
-export function getOfflineSOSQueue() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.OFFLINE_SOS_QUEUE);
-    return raw ? JSON.parse(raw) : [];
-  } catch (e) {
-    return [];
-  }
-}
-
-export function clearOfflineSOSQueue() {
-  try {
-    localStorage.removeItem(STORAGE_KEYS.OFFLINE_SOS_QUEUE);
-  } catch (e) {
-    // Ignore
-  }
-}
-
-/**
- * Automatically flush offline queued SOS requests when network connection returns
- */
-export async function syncOfflineSOSQueue(apiFetchFn) {
-  const queue = getOfflineSOSQueue();
-  if (!queue || queue.length === 0) return { synced: 0 };
-
-  let successCount = 0;
-  const remaining = [];
-
-  for (const item of queue) {
-    try {
-      const { _queueId, queuedAt, ...payload } = item;
-      const res = await apiFetchFn('/sos', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
-      if (res && res.success) {
-        successCount++;
-      } else {
-        remaining.push(item);
-      }
-    } catch (err) {
-      remaining.push(item);
-    }
-  }
-
-  try {
-    if (remaining.length === 0) {
-      clearOfflineSOSQueue();
-    } else {
-      localStorage.setItem(STORAGE_KEYS.OFFLINE_SOS_QUEUE, JSON.stringify(remaining));
-    }
-  } catch (e) {}
-
-  return { synced: successCount, remaining: remaining.length };
-}
-
-/**
  * Generate simulated SMS SOS link with pre-filled ID, coordinates and type (Requirement 5)
  */
-export function generateSmsLink({ id = 'FQ-OFFLINE', lat = 17.3750, lng = 78.4867, type = 'Trapped', count = 1 }) {
-  const formattedLat = Number(lat).toFixed(4);
-  const formattedLng = Number(lng).toFixed(4);
-  const text = encodeURIComponent(
-    `RESQ SOS [${id}] - Type: ${type} - People: ${count} - GPS: ${formattedLat},${formattedLng} - Immediate Rescue Needed`
-  );
+export function generateSmsLink({ id = 'FQ-OFFLINE', location = null, words = '', type, count }) {
+  // Only a place we really have. "Pin" and "GPS" are different: a pin can be placed by hand.
+  const place = [
+    location?.position &&
+      `${location.source === 'gps' ? 'GPS' : 'Map pin placed by hand'}: ${location.position.map((n) => n.toFixed(5)).join(',')}`,
+    words.trim() && `Address/landmark: ${words.trim()}`,
+    !location?.position && 'LOCATION NOT CONFIRMED, please call me',
+  ].filter(Boolean).join(' - ');
+  const text = encodeURIComponent(`RESQ SOS [${id}] - Type: ${type} - People: ${count} - ${place} - Immediate Rescue Needed`);
   return `sms:112?body=${text}`;
 }

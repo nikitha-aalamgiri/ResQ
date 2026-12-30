@@ -17,10 +17,9 @@ import {
   getAllSOS,
   takeSOS,
   updateSOSStatus,
-  createSupportRequest,
   assignSOSByAdmin,
   bulkUpdateSOS,
-  resetSOSStore,
+  getResponderAccounts,
 } from './services/sosStore.js';
 import {
   getAllShelters,
@@ -434,19 +433,39 @@ app.get('/api/route', async (req, res) => {
   }
 });
 
+/**
+ * The database did not answer or refused. Log the reason here, tell the user plainly
+ * that it did not work, and keep database details out of the answer.
+ */
+const sosFailed = (res, err, message) => {
+  console.error('[SOS]', err.message);
+  return res.status(err.name === 'DatabaseError' ? 503 : 500).json({ error: 'Service Unavailable', code: 'SOS_DATABASE_ERROR', message });
+};
+
+// Number('') and Number(null) are 0, a real place in the sea. So nothing must stay nothing.
+const coordinate = (limit) =>
+  z.union([z.number(), z.string().trim().min(1)]).pipe(z.coerce.number().min(-limit).max(limit)).nullish();
+
 // Zod Validation Schema for SOS Dispatch Request
 const sosSchema = z.object({
+  // Made once on the phone. A repeat of the same SOS carries the same ID.
+  client_request_id: z.uuid().optional().nullable().catch(undefined),
   type: z.string().min(1, 'Emergency type is required'),
   people_count: z.coerce.number().int().min(1).default(1),
   anyone_injured: z.coerce.boolean().default(false),
-  latitude: z.coerce.number().min(-90).max(90),
-  longitude: z.coerce.number().min(-180).max(180),
-  address: z.string().optional().default('Hyderabad Sector'),
+  // Left out when the person could not give a pin, only an address or landmark
+  latitude: coordinate(90),
+  longitude: coordinate(180),
+  address: z.string().optional().nullable(),
   landmark: z.string().optional().nullable(),
   special_needs: z.string().optional().nullable(),
   photo: z.string().optional().nullable(),
   // A bad phone number must never get an SOS rejected, so it is dropped instead
   phone: z.string().max(30).optional().nullable().catch(undefined),
+}).refine((sos) => (sos.latitude == null) === (sos.longitude == null), {
+  path: ['location'], message: 'latitude and longitude must come together',
+}).refine((sos) => sos.latitude != null || `${sos.address || ''}${sos.landmark || ''}`.trim(), {
+  path: ['location'], message: 'the location is missing. Place a pin on the map, or type an address or landmark',
 });
 
 // 10. Submit SOS Request (Zod validation, priority calculation, WAITING status, FQ sequence ID, status log)
@@ -457,6 +476,7 @@ app.post('/api/sos', requireAuth, async (req, res) => {
       const issues = parseResult.error.issues || [];
       return res.status(400).json({
         error: 'Validation failed',
+        message: issues.map(e => `${e.path.join('.')}: ${e.message}`).join('; '),
         details: issues.map(e => ({
           field: e.path.join('.'),
           message: e.message
@@ -465,6 +485,7 @@ app.post('/api/sos', requireAuth, async (req, res) => {
     }
 
     const {
+      client_request_id,
       type,
       people_count,
       anyone_injured,
@@ -477,23 +498,25 @@ app.post('/api/sos', requireAuth, async (req, res) => {
       phone
     } = parseResult.data;
 
-    // Assess flood risk at coordinates using Turf
-    const riskAssessment = assessRisk(latitude, longitude);
+    // Assess flood risk at coordinates using Turf. Without a pin the risk is not known.
+    const riskAssessment = latitude == null ? null : assessRisk(latitude, longitude);
+    const typedPlace = address?.trim() || landmark?.trim() || null;
 
     // Calculate priority level (Critical, High, Medium, Low)
     const priority = calculatePriority({
       type,
       anyone_injured,
-      zone_risk: riskAssessment.risk_level,
+      // Unknown is treated as high, so nobody waits longer because their GPS failed
+      zone_risk: riskAssessment?.risk_level || 'high',
       people_count,
       special_needs
     });
 
-    const sos = await createSOSRequest({
+    const result = await createSOSRequest({
+      client_request_id,
       citizen_id: req.user.id,
       citizen_name: req.profile?.full_name || req.user.email?.split('@')[0] || 'Resident Citizen',
       citizen_phone: pickContactPhone(phone, req.profile?.phone),
-      citizen_email: req.user.email,
       priority,
       emergency_type: type,
       people_count,
@@ -501,16 +524,26 @@ app.post('/api/sos', requireAuth, async (req, res) => {
       special_needs,
       latitude,
       longitude,
-      address: address || riskAssessment.zone_name,
-      landmark: landmark || null,
+      address: riskAssessment ? address || riskAssessment.zone_name : typedPlace,
+      landmark: !riskAssessment && landmark?.trim() === typedPlace ? null : landmark || null,
       photo_data: photo || null,
     });
 
-    res.status(201).json({
+    if (result.error) {
+      return res.status(result.status).json(result);
+    }
+
+    const sos = result.data;
+    res.status(result.repeated ? 200 : 201).json({
       success: true,
       sos,
+      repeated: result.repeated,
+      photo_saved: result.photo_saved,
       risk_at_location: riskAssessment,
     });
+
+    // This SOS was already saved, and announced, the first time
+    if (result.repeated) return;
 
     // Fire-and-forget outbound SMS notification (never blocks or invalidates SOS)
     notifySosEvent({
@@ -520,22 +553,21 @@ app.post('/api/sos', requireAuth, async (req, res) => {
     }).catch((err) => console.error('[SMS] Notification error:', err));
     return;
   } catch (err) {
-    console.error('[POST /api/sos] Error:', err);
-    return res.status(500).json({ error: 'Failed to process SOS dispatch request', details: err.message });
+    return sosFailed(res, err, 'Your SOS was NOT saved. Please try again, or call 112 now.');
   }
 });
 
 // 11. Fetch Authenticated Citizen's SOS Requests
 app.get('/api/sos/mine', requireAuth, async (req, res) => {
   try {
-    const requests = await getCitizenSOSRequests(req.user.id, req.user.email);
+    const requests = await getCitizenSOSRequests(req.user.id);
     return res.json({
       success: true,
       count: requests.length,
       data: requests,
     });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to retrieve your SOS requests', details: err.message });
+    return sosFailed(res, err, 'Could not load your SOS requests. Please try again.');
   }
 });
 
@@ -544,14 +576,14 @@ app.get('/api/sos/:id', requireAuth, async (req, res) => {
   try {
     const sos = await getSOSById(req.params.id);
     if (!sos) {
-      return res.status(404).json({ error: `SOS record ${req.params.id} not found` });
+      return res.status(404).json({ error: 'Not Found', message: `SOS record ${req.params.id} not found` });
     }
     return res.json({
       success: true,
       data: sos,
     });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to retrieve SOS record', details: err.message });
+    return sosFailed(res, err, 'Could not load this SOS. Please try again.');
   }
 });
 
@@ -580,7 +612,7 @@ app.get('/api/sos', requireAuth, requireRole('responder', 'admin'), async (req, 
       data: list,
     });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to query incidents', details: err.message });
+    return sosFailed(res, err, 'Could not load the incidents. Please try again.');
   }
 });
 
@@ -594,12 +626,8 @@ app.patch('/api/sos/:id/take', requireAuth, requireRole('responder', 'admin'), a
       notes: req.body?.notes,
     });
 
-    if (result.conflict) {
-      return res.status(409).json(result);
-    }
-
     if (result.error) {
-      return res.status(result.status || 400).json(result);
+      return res.status(result.status).json(result);
     }
 
     res.json({
@@ -615,7 +643,7 @@ app.patch('/api/sos/:id/take', requireAuth, requireRole('responder', 'admin'), a
     }).catch((err) => console.error('[SMS] Notification error:', err));
     return;
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to claim incident', details: err.message });
+    return sosFailed(res, err, 'The claim was NOT saved. Please try again.');
   }
 });
 
@@ -650,14 +678,16 @@ app.patch('/api/sos/:id/status', requireAuth, requireRole('responder', 'admin'),
       success: true,
       message: 'Status updated successfully',
       data: result.data,
+      photo_saved: result.photo_saved,
       recommended_shelter: result.recommended_shelter || null,
       updated_shelter: result.updated_shelter || null,
     });
 
-    // Outbound SMS lifecycle updates for ON_THE_WAY, ARRIVED, RESCUED
-    if (['ON_THE_WAY', 'ARRIVED', 'RESCUED'].includes(status)) {
+    // Outbound SMS lifecycle updates. Accepting an assigned SOS is the same news as a claim.
+    const eventType = result.outcome === 'ACCEPTED' ? 'RESPONDER_ASSIGNED' : result.outcome;
+    if (['RESPONDER_ASSIGNED', 'ON_THE_WAY', 'ARRIVED', 'RESCUED'].includes(eventType)) {
       const extra = {};
-      if (status === 'RESCUED') {
+      if (eventType === 'RESCUED') {
         const shelterName = result.recommended_shelter?.name || result.updated_shelter?.name;
         if (shelterName) {
           extra.shelter = shelterName;
@@ -665,13 +695,13 @@ app.patch('/api/sos/:id/status', requireAuth, requireRole('responder', 'admin'),
       }
       notifySosEvent({
         sosId: req.params.id,
-        eventType: status,
+        eventType,
         extra,
       }).catch((err) => console.error('[SMS] Notification error:', err));
     }
     return;
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to update status', details: err.message });
+    return sosFailed(res, err, 'The status was NOT saved. Please try again.');
   }
 });
 
@@ -715,11 +745,12 @@ app.get('/api/dev/sms-preview/:sosId', requireAuth, requireRole('admin'), (req, 
 });
 
 // 15d. Demo Simulation Endpoints (Only moves simulated telemetry; NEVER modifies existing status)
+// SOS requests are real database rows now, so the demo screen must never wipe them.
 app.post('/api/demo/reset', requireAuth, requireRole('admin'), (req, res) => {
-  resetSOSStore();
-  return res.json({
-    success: true,
-    message: 'Demo store and drill status reset to initial seed state',
+  return res.status(410).json({
+    error: 'Gone',
+    code: 'SOS_NOT_RESETTABLE',
+    message: 'SOS requests are kept in the database and were not changed.',
   });
 });
 
@@ -748,33 +779,34 @@ app.post('/api/demo/flood-level', requireAuth, requireRole('admin'), (req, res) 
   });
 });
 
-// 15b. Admin Direct Assign Responder
+// 15b. Admin Assign, Reassign or Unassign a Responder
 app.patch('/api/sos/:id/assign', requireAuth, requireRole('admin'), async (req, res) => {
   try {
-    const { responderId, responderName, agencyName, notes } = req.body;
-    if (!responderId) {
-      return res.status(400).json({ error: 'responderId is required' });
+    // responderId null = unassign. expectedResponderId = who the admin saw (null = nobody).
+    const { responderId, expectedResponderId, notes } = req.body;
+    if (responderId === undefined || expectedResponderId === undefined) {
+      return res.status(400).json({ error: 'Bad Request', message: 'responderId and expectedResponderId are required (null is allowed)' });
     }
 
     const result = await assignSOSByAdmin({
       id: req.params.id,
       responderId,
-      responderName: responderName || 'Assigned Responder',
-      agencyName: agencyName || 'Emergency Response Agency',
+      expectedResponderId,
+      adminId: req.user.id,
       notes,
     });
 
     if (result.error) {
-      return res.status(result.status || 400).json(result);
+      return res.status(result.status).json(result);
     }
 
     return res.json({
       success: true,
-      message: `Incident successfully assigned to ${responderName || responderId}`,
+      message: responderId ? 'Responder assigned. They still have to accept.' : 'Responder removed.',
       data: result.data,
     });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to assign responder', details: err.message });
+    return sosFailed(res, err, 'The assignment was NOT saved. Please try again.');
   }
 });
 
@@ -793,13 +825,12 @@ app.post('/api/sos/bulk', requireAuth, requireRole('admin'), async (req, res) =>
       ids,
       action,
       value,
-      responderProfile: req.profile,
-      changed_by: req.user.id,
+      adminId: req.user.id,
     });
 
-    return res.json(result);
+    return res.status(result.error ? result.status : 200).json(result);
   } catch (err) {
-    return res.status(500).json({ error: 'Bulk action failed', details: err.message });
+    return sosFailed(res, err, 'The change was NOT saved. Please reload and try again.');
   }
 });
 
@@ -993,6 +1024,15 @@ app.get('/api/responders', requireAuth, (req, res) => {
     return res.json({ success: true, count: list.length, data: list });
   } catch (err) {
     return res.status(500).json({ error: 'Failed to fetch responders' });
+  }
+});
+
+// Real responder accounts that an SOS can be assigned to
+app.get('/api/responders/accounts', requireAuth, requireRole('admin'), async (req, res) => {
+  try {
+    return res.json({ success: true, data: await getResponderAccounts() });
+  } catch (err) {
+    return sosFailed(res, err, 'Could not load the responders. Please try again.');
   }
 });
 

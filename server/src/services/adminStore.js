@@ -118,7 +118,7 @@ export function createResponder(data) {
     role: data.role || 'Disaster Response Specialist',
     team: data.team || 'State Disaster Response Force',
     status: data.status || 'available',
-    phone: data.phone || '+91 94400 00000',
+    phone: data.phone || '',
     email: data.email || 'responder@resq.gov',
     current_location: data.current_location || 'Central SEOC Depot',
     coords: data.coords || [17.3850, 78.4867],

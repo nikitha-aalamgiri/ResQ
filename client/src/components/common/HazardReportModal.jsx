@@ -144,7 +144,6 @@ export const HazardReportModal = ({ isOpen, onClose, userCoords = [17.3750, 78.4
             onChange={setPhoto}
             label="Hazard Photo (Optional)"
             helperText="Capture with camera or upload photo of road blockage or water level"
-            maxSizeMB={5}
           />
 
           <div className="pt-2 text-[11px] font-mono text-muted-text flex items-center gap-1">

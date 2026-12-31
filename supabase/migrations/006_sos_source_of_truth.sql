@@ -7,9 +7,20 @@
 --
 -- All or nothing: everything runs in one transaction, so if any line fails, nothing
 -- is changed. If the SQL Editor shows an error, run ROLLBACK; and nothing was saved.
--- Running it a second time is harmless.
+-- Running it a second time is harmless, until 007 has run. After that it stops by itself.
 -- ==============================================================================
 BEGIN;
+
+-- After 007 this file would bring back the old create_sos next to the new one, and then
+-- no SOS could be saved. (Added with 007. It changes nothing for a database that ran 006.)
+DO $$ BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE attrelid = to_regclass('public.sos_requests') AND attname = 'location_source' AND NOT attisdropped
+  ) THEN
+    RAISE EXCEPTION 'MIGRATION_006_NOT_NEEDED: this database is already newer (007). Nothing was changed.';
+  END IF;
+END $$;
 
 -- Nobody may add or change an SOS while this runs. Reading may wait a moment too.
 LOCK TABLE public.sos_requests, public.sos_status_log IN SHARE ROW EXCLUSIVE MODE;

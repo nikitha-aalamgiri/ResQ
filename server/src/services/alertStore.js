@@ -282,16 +282,14 @@ export const getAllAlerts = ({ lat = null, lng = null, type = null, severity = n
  * Returns notifications for a specific citizen
  */
 export const getCitizenNotifications = (citizenId) => {
-  return inMemoryNotifications.filter(
-    (n) => n.citizen_id === citizenId || citizenId === '00000000-0000-0000-0000-000000000005'
-  );
+  return inMemoryNotifications.filter((n) => n.citizen_id === citizenId);
 };
 
 /**
- * Marks notification as read
+ * Marks a notification as read. Only the person it was sent to can do that.
  */
-export const markNotificationAsRead = (notificationId) => {
-  const notif = inMemoryNotifications.find((n) => n.id === notificationId);
+export const markNotificationAsRead = (notificationId, citizenId) => {
+  const notif = inMemoryNotifications.find((n) => n.id === notificationId && n.citizen_id === citizenId);
   if (notif) {
     notif.read = true;
     return true;

@@ -3,6 +3,7 @@ import { NavLink, useNavigate, useLocation, Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useLang } from '../../context/LangContext';
 import { onSOSEvent } from '../../lib/broadcast';
+import { DEMO_ENABLED } from '../../lib/demo';
 import { Badge, Button, Toast } from '../ui';
 import { useConnection } from '../../context/ConnectionContext';
 import { ConnectionBanner } from '../common/ConnectionBanner';
@@ -192,7 +193,7 @@ export const AppShell = ({ children }) => {
     { label: 'Hazard Reports', path: '/admin/reports', icon: AlertTriangle },
     { label: 'Broadcast Alerts', path: '/admin/alerts', icon: Bell },
     { label: 'System Settings', path: '/admin/settings', icon: Settings },
-    { label: 'Demo Controls', path: '/admin/demo', icon: Activity },
+    ...(DEMO_ENABLED ? [{ label: 'Demo Controls', path: '/admin/demo', icon: Activity }] : []),
   ];
 
   // Mobile Bottom Tabs for Citizens (Localized via LangContext)
@@ -245,19 +246,21 @@ export const AppShell = ({ children }) => {
               </select>
             </div>
 
-            {/* Offline Simulator Switch for Demo / Testing */}
-            <button
-              type="button"
-              onClick={() => setSimulatedOffline(!simulatedOffline)}
-              className={`p-1.5 rounded border transition-colors ${
-                effectiveOffline
-                  ? 'bg-[#B54708] border-[#FEDF89] text-white'
-                  : 'bg-white/10 border-white/20 text-white/80 hover:text-white'
-              }`}
-              title={effectiveOffline ? 'Online: Click to restore network' : 'Offline Drill: Click to simulate offline mode'}
-            >
-              {effectiveOffline ? <WifiOff className="w-3.5 h-3.5" /> : <Wifi className="w-3.5 h-3.5" />}
-            </button>
+            {/* Offline Simulator Switch, demo only: in a real flood nobody may press it by mistake */}
+            {DEMO_ENABLED && (
+              <button
+                type="button"
+                onClick={() => setSimulatedOffline(!simulatedOffline)}
+                className={`p-1.5 rounded border transition-colors ${
+                  effectiveOffline
+                    ? 'bg-[#B54708] border-[#FEDF89] text-white'
+                    : 'bg-white/10 border-white/20 text-white/80 hover:text-white'
+                }`}
+                title={effectiveOffline ? 'Online: Click to restore network' : 'Offline Drill: Click to simulate offline mode'}
+              >
+                {effectiveOffline ? <WifiOff className="w-3.5 h-3.5" /> : <Wifi className="w-3.5 h-3.5" />}
+              </button>
+            )}
 
             {/* Alerts Bell for Citizen */}
             {role === 'citizen' && (
@@ -363,7 +366,7 @@ export const AppShell = ({ children }) => {
       {/* 4. PLATFORM FOOTER WITH DEMO DATA NOTICE (Step 9 Requirement 10) */}
       <footer className={`border-t border-app-border bg-surface/60 py-2.5 px-4 text-center text-[11px] text-muted-text ${role === 'citizen' ? 'mb-14 md:mb-0' : ''}`}>
         <p>
-          <span className="font-semibold text-navy-ink font-mono">Notice:</span> Zones, shelters and blocked roads are mock data, routing is a demo, offline SOS is a simulated SMS.
+          <span className="font-semibold text-navy-ink font-mono">Notice:</span> Zones, shelters and blocked roads are mock data, and routing is a demo.
         </p>
       </footer>
 

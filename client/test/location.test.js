@@ -8,7 +8,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
 
-import { chooseLocation, locationFields, pinOf, watchGps } from '../src/lib/location.js';
+import { chooseLocation, distanceKm, locationFields, pinOf, sheltersFrom, watchGps } from '../src/lib/location.js';
 import { generateSmsLink } from '../src/lib/offlineStore.js';
 import { getUnsentSOS } from '../src/lib/sosQueue.js';
 import { translations } from '../src/i18n/translations.js';
@@ -109,7 +109,7 @@ describe('The place in the SOS', () => {
       const chosen = chooseLocation({ gps, words: 'Near Amberpet water tank' });
       assert.equal(chosen.source, 'words');
       assert.deepEqual(locationFields(chosen, ' Near Amberpet water tank '), {
-        latitude: null, longitude: null, landmark: 'Near Amberpet water tank',
+        latitude: null, longitude: null, location_source: 'words', landmark: 'Near Amberpet water tank',
       });
     }
   });
@@ -117,10 +117,13 @@ describe('The place in the SOS', () => {
   it('the pin the person placed is used, also when GPS answers later', () => {
     const chosen = chooseLocation({ gps: good, pin: [17.5, 78.5], words: 'x' });
     assert.deepEqual(chosen, { source: 'user', position: [17.5, 78.5] });
+    assert.equal(locationFields(chosen).location_source, 'pin', 'never sent as GPS');
   });
 
   it('good GPS needs nothing else from the person', () => {
-    assert.deepEqual(locationFields(chooseLocation({ gps: good })), { latitude: HERE[0], longitude: HERE[1], landmark: null });
+    assert.deepEqual(locationFields(chooseLocation({ gps: good })), {
+      latitude: HERE[0], longitude: HERE[1], location_source: 'gps', landmark: null,
+    });
   });
 
   it('a saved SOS without a pin gives no pin', () => {
@@ -150,6 +153,35 @@ describe('The place in the SOS', () => {
   });
 });
 
+describe('Distances', () => {
+  const shelters = [{ id: 'a', lat: 17.4375, lng: 78.4385, distance_km: 4.2, drive_time_min: 14 }];
+
+  it('without a known position there is no distance, not even an old saved one', () => {
+    const [shelter] = sheltersFrom(null, shelters);
+    assert.deepEqual([shelter.distance_km, shelter.drive_time_min], [null, null]);
+    assert.equal(distanceKm(HERE, null), null);
+    assert.equal(distanceKm(HERE, [NaN, 78]), null);
+  });
+
+  it('with a known position the distance is measured from there', () => {
+    assert.equal(sheltersFrom([17.4375, 78.4385], shelters)[0].distance_km, 0);
+    assert.equal(distanceKm([17, 78], [18, 78]), 111.2);
+  });
+});
+
+describe('No default place', () => {
+  it('no page has coordinates written into it as the position of the person', () => {
+    const src = new URL('../src/', import.meta.url);
+    const files = fs.readdirSync(src, { recursive: true }).filter((file) => /\.jsx?$/.test(file));
+    const allowed = /mapConfig|mockData|offlineStore|syncService|AdminDemoPage/; // the city map, mock data and the demo drive
+    for (const file of files.filter((name) => !allowed.test(name))) {
+      const code = fs.readFileSync(new URL(file.replaceAll('\\', '/'), src), 'utf8');
+      assert.doesNotMatch(code, /(userLocation|userCoords|responderCoords|responderLocation|fallback\w*)\b.{0,30}\[?1[67]\.\d/i, file);
+      assert.doesNotMatch(code, /lat=17|fallback(Coords)? = \[/i, file);
+    }
+  });
+});
+
 /** The real component on the page, in the three languages of the app. */
 describe('What the person reads', () => {
   let vite;
@@ -168,7 +200,8 @@ describe('What the person reads', () => {
       optimizeDeps: { noDiscovery: true },
       appType: 'custom',
     });
-    const { LocationStatus, NoPinNote } = await vite.ssrLoadModule('/src/components/common/SOSLocation.jsx');
+    const { LocationStatus, LocationSource } = await vite.ssrLoadModule('/src/components/common/SOSLocation.jsx');
+    const { MyLocationNote } = await vite.ssrLoadModule('/src/components/common/MyLocation.jsx');
     const { AuthProvider } = await vite.ssrLoadModule('/src/context/AuthContext.jsx');
     const { LangProvider } = await vite.ssrLoadModule('/src/context/LangContext.jsx');
     show = (lang, component, props) => {
@@ -176,7 +209,7 @@ describe('What the person reads', () => {
       globalThis.localStorage = { getItem: (key) => items[key] ?? null, setItem: () => {}, removeItem: () => {} };
       globalThis.window = { localStorage: globalThis.localStorage };
       try {
-        const element = createElement({ LocationStatus, NoPinNote }[component], props);
+        const element = createElement({ LocationStatus, LocationSource, MyLocationNote }[component], props);
         return renderToStaticMarkup(createElement(AuthProvider, null, createElement(LangProvider, null, element)))
           .replaceAll('&#x27;', "'");
       } finally {
@@ -232,9 +265,32 @@ describe('What the person reads', () => {
       assert.doesNotMatch(byGps, /role="alert"|<button|tel:112/);
     });
 
-    it(`${lang}: rescuers see that there is no pin, and only then`, () => {
-      has(show(lang, 'NoPinNote', { sos: { latitude: null, longitude: null } }), 'locationOnlyWords');
-      assert.equal(show(lang, 'NoPinNote', { sos: { latitude: 17.1, longitude: 78.2 } }), '');
+    it(`${lang}: rescuers see how the place was found; old SOS say "not known"`, () => {
+      const source = (location_source, pin = { latitude: 17.1, longitude: 78.2 }) => show(lang, 'LocationSource', { sos: { ...pin, location_source } });
+      has(source('gps'), 'locationSourceGps');
+      has(source('pin'), 'locationSourcePin');
+      has(source('unknown'), 'locationSourceUnknown');
+      has(source(undefined), 'locationSourceUnknown');
+      has(source('words', { latitude: null, longitude: null }), 'locationOnlyWords');
+    });
+
+    it(`${lang}: a page says that the location is not known, with the reason and without coordinates`, () => {
+      const note = (state, accuracy) => show(lang, 'MyLocationNote', { me: { gps: gps(state, accuracy), locating: state === 'locating' }, note: 'NOTE' });
+      for (const [state, reason] of [['off'], ['denied', 'locationDenied'], ['failed', 'locationFailed'], ['inaccurate', 'locationInaccurate']]) {
+        const html = note(state, state === 'inaccurate' ? 900 : null);
+        assert.ok(html.includes(translations[lang].location.notKnown), state);
+        assert.ok(html.includes('NOTE'));
+        if (reason) has(html, reason, { metres: 900 });
+        assert.doesNotMatch(html.replace(/<svg.*?<\/svg>/g, ''), /17\.|78\./);
+      }
+      has(note('good', 12), 'locationGps', { metres: 12 });
+    });
+
+    it(`${lang}: the general location texts are translated`, () => {
+      for (const [key, text] of Object.entries(translations[lang].location)) {
+        assert.match(text, SCRIPT[lang], key);
+        if (lang !== 'en') assert.notEqual(text, translations.en.location[key]);
+      }
     });
 
     it(`${lang}: every location text is translated`, () => {

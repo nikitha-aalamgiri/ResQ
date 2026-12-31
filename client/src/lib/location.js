@@ -1,7 +1,8 @@
 /**
  * Where is the person who needs help?
  *
- * One rule: the app never guesses. The place in an SOS is either a good GPS fix, a pin
+ * One rule: the app never guesses. Every screen that says "your location" uses this file.
+ * The place in an SOS is either a good GPS fix, a pin
  * the person placed, or words the person typed. If there is none of these, there is no
  * place, and the person is asked for one.
  */
@@ -76,13 +77,38 @@ export function chooseLocation({ gps, pin = null, words = '' }) {
   return null;
 }
 
+/** What the server calls the source, saved with the SOS so rescuers know how sure the place is. */
+const SAVED_AS = { gps: 'gps', user: 'pin', words: 'words' };
+
 /** The place as the server expects it. No pin means null, never a default. */
 export const locationFields = (chosen, words = '') => ({
   latitude: chosen?.position?.[0] ?? null,
   longitude: chosen?.position?.[1] ?? null,
+  location_source: SAVED_AS[chosen?.source] ?? null,
   landmark: words.trim() || null,
 });
 
 /** The pin of a saved SOS as [lat, lng], or null when the person gave only words. */
 export const pinOf = (sos) =>
   Number.isFinite(sos?.latitude) && Number.isFinite(sos?.longitude) ? [sos.latitude, sos.longitude] : null;
+
+/** Kilometres in a straight line, or null when one of the two places is not known. */
+export function distanceKm(from, to) {
+  if (!from || !to || ![...from, ...to].every(Number.isFinite)) return null;
+  const rad = (degrees) => (degrees * Math.PI) / 180;
+  const a =
+    Math.sin(rad(to[0] - from[0]) / 2) ** 2 +
+    Math.cos(rad(from[0])) * Math.cos(rad(to[0])) * Math.sin(rad(to[1] - from[1]) / 2) ** 2;
+  return Math.round(6371 * 2 * Math.asin(Math.sqrt(a)) * 10) / 10;
+}
+
+/**
+ * Shelters with their distance from the person. Any distance already in them is thrown away:
+ * it may have been measured from another place, or be an example.
+ */
+export const sheltersFrom = (position, shelters) =>
+  shelters.map((shelter) => {
+    const km = distanceKm(position, [Number(shelter.lat), Number(shelter.lng)]);
+    // About 22 km/h through a flooded city, the same guess as on the server
+    return { ...shelter, distance_km: km, drive_time_min: km === null ? null : Math.max(3, Math.round((km / 22) * 60)) };
+  });

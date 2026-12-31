@@ -90,10 +90,22 @@ export const LocationStatus = ({ gps, chosen, canChoose = true, needed = false, 
   );
 };
 
-/** For everyone who looks at a saved SOS: shown only when it has no pin. */
-export const NoPinNote = ({ sos, className = '' }) => {
+/** For rescuers and admins: how was the place of this saved SOS found, so how sure is it? */
+export const LocationSource = ({ sos, className = '' }) => {
   const { t } = useLang();
-  if (!sos || pinOf(sos)) return null;
+  if (!sos) return null;
+  if (pinOf(sos)) {
+    const [Icon, key, colour] = {
+      gps: [LocateFixed, 'sos.locationSourceGps', 'text-[#2F6146]'],
+      pin: [MapPin, 'sos.locationSourcePin', 'text-navy-ink'],
+    }[sos.location_source] || [MapPin, 'sos.locationSourceUnknown', 'text-muted-text'];
+    return (
+      <span className={`inline-flex items-center gap-1 text-[11px] font-semibold ${colour} ${className}`}>
+        <Icon className="w-3.5 h-3.5 shrink-0" />
+        {t(key)}
+      </span>
+    );
+  }
   return (
     <span className={`inline-flex items-center gap-1 text-[11px] font-bold text-[#B54708] ${className}`}>
       <AlertTriangle className="w-3.5 h-3.5 shrink-0" />

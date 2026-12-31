@@ -3,11 +3,13 @@ import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useLang } from '../../context/LangContext';
 import { apiFetch } from '../../lib/api';
+import { DEMO_ENABLED } from '../../lib/demo';
 import { supabase } from '../../lib/supabase';
 import { broadcastSOSEvent } from '../../lib/broadcast';
 import { SOSLoadError } from '../../components/common/SOSLoadError';
-import { NoPinNote } from '../../components/common/SOSLocation';
-import { pinOf } from '../../lib/location';
+import { LocationSource } from '../../components/common/SOSLocation';
+import { distanceKm, pinOf } from '../../lib/location';
+import { HOSPITALS, SHELTERS } from '../../data/mockData';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, Badge, Button, Modal, Toast } from '../../components/ui';
 import {
   AlertTriangle,
@@ -16,7 +18,6 @@ import {
   Check,
   Building2,
   HeartPulse,
-  Compass,
   Phone,
   Radio,
   User,
@@ -41,7 +42,7 @@ import { createSOSIcon } from '../../components/map/mapIcons';
 
 export const IncidentDetailsPage = () => {
   const { id } = useParams();
-  const { user, profile } = useAuth();
+  const { user, profile, role } = useAuth();
   const { t } = useLang();
   const navigate = useNavigate();
 
@@ -77,6 +78,7 @@ export const IncidentDetailsPage = () => {
         throw new Error(res.error || 'Failed to load incident');
       }
     } catch (err) {
+      if (err.status === 404) setIncident(null); // another team has it now, so do not keep showing it
       setLoadError(err.status === 404 ? null : err.message);
     } finally {
       setLoading(false);
@@ -93,13 +95,9 @@ export const IncidentDetailsPage = () => {
         setSmsLogs(res.data || []);
       }
       // If admin, fetch rendered dev preview text
-      try {
-        const devRes = await apiFetch(`/dev/sms-preview/${id}`);
-        if (devRes && devRes.success) {
-          setSmsPreviews(devRes.previews || []);
-        }
-      } catch (_e) {
-        // Dev preview may only be available for admins or non-prod
+      if (DEMO_ENABLED && role === 'admin') {
+        const devRes = await apiFetch(`/dev/sms-preview/${id}`).catch(() => null);
+        setSmsPreviews(devRes?.previews || []);
       }
     } catch (err) {
       console.warn('Could not fetch SMS logs:', err.message);
@@ -178,7 +176,7 @@ export const IncidentDetailsPage = () => {
         message: err.message,
         type: err.status === 409 ? 'high' : 'critical',
       });
-      fetchIncident(); // show who has it now
+      fetchIncident(); // if another team has it now, it closes
     } finally {
       setTaking(false);
     }
@@ -234,9 +232,11 @@ export const IncidentDetailsPage = () => {
       <div className="max-w-xl mx-auto p-6 bg-surface border border-app-border rounded-md text-center space-y-4">
         <AlertTriangle className="w-8 h-8 text-[#B42318] mx-auto" />
         <h3 className="font-bold text-navy-ink">
-          {loadError ? `Incident #${id} could not be loaded` : `Incident #${id} Not Found`}
+          {loadError ? `Incident #${id} could not be loaded` : `Incident #${id} is not open to you`}
         </h3>
-        {loadError && <p className="text-xs text-muted-text">{loadError}</p>}
+        <p className="text-xs text-muted-text">
+          {loadError || 'Another rescue team may have taken it, or it does not exist.'}
+        </p>
         {loadError && (
           <Button variant="primary" size="sm" onClick={fetchIncident}>
             {t('sos.tryAgainNow')}
@@ -254,6 +254,8 @@ export const IncidentDetailsPage = () => {
   // An admin gave it to me, but I have not said yes yet
   const mustAccept = isAssignedToMe && incident.status === 'WAITING';
   const currentCoords = pinOf(incident); // null: the citizen gave only an address
+  const nearest = (places) =>
+    places.map((p) => ({ ...p, km: distanceKm(currentCoords, [p.lat, p.lng]) })).sort((a, b) => a.km - b.km)[0];
 
   return (
     <div className="max-w-5xl mx-auto space-y-5 pb-16">
@@ -483,9 +485,8 @@ export const IncidentDetailsPage = () => {
                       {copied ? <Check className="w-4 h-4 text-[#3B7A57]" /> : <Copy className="w-4 h-4" />}
                     </button>
                   </div>
-                ) : (
-                  <NoPinNote sos={incident} />
-                )}
+                ) : null}
+                <LocationSource sos={incident} />
               </div>
 
               <div className="py-2.5 flex justify-between items-start gap-4">
@@ -579,12 +580,12 @@ export const IncidentDetailsPage = () => {
                 </div>
               ) : (
                 <div className="p-4 space-y-2 text-xs text-navy-ink bg-[#FEF6EE]">
-                  <NoPinNote sos={incident} />
+                  <LocationSource sos={incident} />
                   <p className="font-semibold">{incident.address}</p>
                 </div>
               )}
               <div className="p-2.5 bg-surface border-t border-app-border text-[11px] flex items-center justify-between font-mono text-muted-text">
-                <span>{currentCoords ? currentCoords.map((n) => n.toFixed(4)).join(', ') : 'No pin'}</span>
+                <span>{currentCoords ? <LocationSource sos={incident} /> : 'No pin'}</span>
                 {currentCoords && <Link to={`/responder/incidents/${incident.id}/navigate`}>
                   <Button variant="ghost" size="sm" icon={Navigation} className="text-xs text-teal-deep font-semibold h-7 px-2">
                     Tactical Route
@@ -600,38 +601,24 @@ export const IncidentDetailsPage = () => {
               <CardTitle className="text-xs uppercase font-mono">Nearest Facilities & Assets</CardTitle>
             </CardHeader>
             <CardContent className="p-3.5 space-y-3 text-xs">
-              {/* Nearest Shelter */}
-              <div className="p-2.5 rounded bg-app-bg border border-app-border space-y-1">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-navy-ink flex items-center gap-1.5">
-                    <Building2 className="w-3.5 h-3.5 text-teal-deep" />
-                    Kotla Vijaya Bhaskara Stadium
-                  </span>
-                  <Badge variant="low" size="sm">1.4 km</Badge>
-                </div>
-                <p className="text-[11px] text-muted-text">Relief Camp • Occupancy: 520 / 800 • Desk: 040-23456781</p>
-              </div>
-
-              {/* Nearest Hospital */}
-              <div className="p-2.5 rounded bg-app-bg border border-app-border space-y-1">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-navy-ink flex items-center gap-1.5">
-                    <HeartPulse className="w-3.5 h-3.5 text-[#B42318]" />
-                    Osmania General Hospital
-                  </span>
-                  <Badge variant="critical" size="sm">0.8 km</Badge>
-                </div>
-                <p className="text-[11px] text-muted-text">Level 1 Trauma Center • ICU Beds: 14 • Ambulances: 4 Ready</p>
-              </div>
-
-              {/* Safe Route Corridor */}
-              <div className="p-2.5 rounded bg-[#EDF6F1] border border-[#C3E4D1] text-[#3B7A57] flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Compass className="w-4 h-4" />
-                  <span className="font-semibold text-[11px]">Safe Route Corridor Open</span>
-                </div>
-                <span className="text-[10px] font-mono">via NH65 Elevated Bypass</span>
-              </div>
+              {/* Measured from the pin. Without a pin nothing is "nearest". */}
+              {!currentCoords && <p className="text-muted-text">Not known, because this SOS has no map pin.</p>}
+              {currentCoords &&
+                [
+                  { Icon: Building2, colour: 'text-teal-deep', kind: 'Relief Camp', place: nearest(SHELTERS) },
+                  { Icon: HeartPulse, colour: 'text-[#B42318]', kind: 'Hospital', place: nearest(HOSPITALS) },
+                ].map(({ Icon, colour, kind, place }) => (
+                  <div key={kind} className="p-2.5 rounded bg-app-bg border border-app-border space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-navy-ink flex items-center gap-1.5">
+                        <Icon className={`w-3.5 h-3.5 ${colour}`} />
+                        {place.name}
+                      </span>
+                      <Badge variant="outline" size="sm">{place.km} km</Badge>
+                    </div>
+                    <p className="text-[11px] text-muted-text">{kind} • straight-line distance • demo data</p>
+                  </div>
+                ))}
             </CardContent>
           </Card>
 
@@ -709,7 +696,9 @@ export const IncidentDetailsPage = () => {
                         <div className="flex items-center gap-2">
                           <Badge
                             variant={
-                              log.status === 'sent'
+                              log.status === 'sent' && log.provider === 'mock'
+                                ? 'subtle'
+                                : log.status === 'sent'
                                 ? 'low'
                                 : log.status === 'failed'
                                 ? 'critical'
@@ -719,7 +708,9 @@ export const IncidentDetailsPage = () => {
                             }
                             size="sm"
                           >
-                            {log.status === 'sent'
+                            {log.status === 'sent' && log.provider === 'mock'
+                              ? t('admin.smsStatusTest')
+                              : log.status === 'sent'
                               ? t('admin.smsStatusSent')
                               : log.status === 'failed'
                               ? t('admin.smsStatusFailed')

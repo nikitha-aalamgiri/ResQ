@@ -5,7 +5,10 @@ import { apiFetch } from '../../lib/api';
 import { supabase } from '../../lib/supabase';
 import { onSOSEvent } from '../../lib/broadcast';
 import { SOSLoadError } from '../../components/common/SOSLoadError';
-import { NoPinNote } from '../../components/common/SOSLocation';
+import { LocationSource } from '../../components/common/SOSLocation';
+import { MyLocationNote } from '../../components/common/MyLocation';
+import { useFlyToMe, useMyLocation } from '../../lib/useMyLocation';
+import { distanceKm, pinOf } from '../../lib/location';
 import { FloodMap, Layers, Legend } from '../../components/map';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, Badge, Button, Toast } from '../../components/ui';
 import { HYDERABAD_CENTER } from '../../data/mockData';
@@ -54,8 +57,8 @@ export const ResponderDashboard = () => {
     rainfall: false,
   });
 
-  const [responderLocation, setResponderLocation] = useState([17.3780, 78.5020]);
-  const [locating, setLocating] = useState(false);
+  const me = useMyLocation('now');
+  useFlyToMe(mapRef, me);
 
   // Track known incident IDs to trigger "NEW CRITICAL INCIDENT" toast (Requirement 5)
   const knownIdsRef = useRef(new Set());
@@ -161,32 +164,7 @@ export const ResponderDashboard = () => {
     }
   };
 
-  // Map Locator
-  const handleLocateResponder = () => {
-    setLocating(true);
-    if ('geolocation' in navigator) {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          const coords = [pos.coords.latitude, pos.coords.longitude];
-          setResponderLocation(coords);
-          setLocating(false);
-          mapRef.current?.flyTo(coords[0], coords[1], 15);
-        },
-        () => {
-          const fallback = [17.3780, 78.5020];
-          setResponderLocation(fallback);
-          setLocating(false);
-          mapRef.current?.flyTo(fallback[0], fallback[1], 15);
-        },
-        { timeout: 5000 }
-      );
-    } else {
-      const fallback = [17.3780, 78.5020];
-      setResponderLocation(fallback);
-      setLocating(false);
-      mapRef.current?.flyTo(fallback[0], fallback[1], 15);
-    }
-  };
+  const away = (sos) => distanceKm(me.position, pinOf(sos));
 
   // Stat Counts
   const criticalCount = incidents.filter((i) => i.priority === 'critical' && i.status !== 'RESOLVED').length;
@@ -302,6 +280,7 @@ export const ResponderDashboard = () => {
       </div>
 
       <SOSLoadError error={loadError} onRetry={fetchIncidents} />
+      <MyLocationNote me={me} note="So distances to the incidents are not shown." />
 
       {/* 2. Four Tinted Stat Cards (Requirement 1) */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
@@ -424,12 +403,12 @@ export const ResponderDashboard = () => {
                       <MapPin className="w-3 h-3 shrink-0" />
                       <span className="truncate max-w-md">{inc.address}</span>
                     </p>
-                    <NoPinNote sos={inc} />
+                    <LocationSource sos={inc} />
                   </div>
 
                   <div className="flex items-center gap-3 sm:text-right shrink-0">
                     <div className="text-[11px] font-mono text-muted-text">
-                      {inc.distance_km ? <p className="text-navy-ink font-bold">~{inc.distance_km} km away</p> : null}
+                      {away(inc) !== null && <p className="text-navy-ink font-bold">~{away(inc)} km away</p>}
                       <p className="text-[10px] text-muted-text flex items-center sm:justify-end gap-1">
                         <Clock className="w-3 h-3" />
                         {new Date(inc.created_at).toLocaleTimeString()}
@@ -480,7 +459,7 @@ export const ResponderDashboard = () => {
             height="460px"
             center={HYDERABAD_CENTER}
             zoom={12}
-            userLocation={responderLocation}
+            userLocation={me.position}
             sosList={incidents.filter((i) => i.status !== 'RESOLVED')}
             onSelect={(type, data) => {
               if (type === 'sos' && data?.id) {
@@ -492,9 +471,9 @@ export const ResponderDashboard = () => {
             <Legend
               onZoomIn={() => mapRef.current?.zoomIn()}
               onZoomOut={() => mapRef.current?.zoomOut()}
-              onLocateUser={handleLocateResponder}
+              onLocateUser={me.locate}
               onResetView={() => mapRef.current?.resetView()}
-              locating={locating}
+              locating={me.locating}
             />
           </div>
         </CardContent>

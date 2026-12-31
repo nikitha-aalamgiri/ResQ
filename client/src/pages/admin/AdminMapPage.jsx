@@ -1,6 +1,8 @@
 import React, { useState, useRef } from 'react';
+import { MyLocationNote } from '../../components/common/MyLocation';
+import { useFlyToMe, useMyLocation } from '../../lib/useMyLocation';
 import { FloodMap, Layers, Legend } from '../../components/map';
-import { Card, CardHeader, CardTitle, CardDescription, CardContent, Badge, Button, Toast } from '../../components/ui';
+import { Card, CardHeader, CardTitle, CardDescription, CardContent, Badge, Button } from '../../components/ui';
 import { HYDERABAD_CENTER } from '../../data/mockData';
 import { useSOSList } from '../../lib/useSOSList';
 import { SOSLoadError } from '../../components/common/SOSLoadError';
@@ -21,66 +23,16 @@ export const AdminMapPage = () => {
     rainfall: true, // Enabled for Admin radar view
   });
 
-  const [userLocation, setUserLocation] = useState(null);
-  const [locating, setLocating] = useState(false);
-  const [toast, setToast] = useState(null);
+  const me = useMyLocation('on-tap');
+  useFlyToMe(mapRef, me);
   const [selectedItem, setSelectedItem] = useState(null);
 
   const handleToggleLayer = (key) => {
     setLayers((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
-  const handleLocateSEOC = () => {
-    setLocating(true);
-    if ('geolocation' in navigator) {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          const coords = [pos.coords.latitude, pos.coords.longitude];
-          setUserLocation(coords);
-          setLocating(false);
-          mapRef.current?.flyTo(coords[0], coords[1], 14);
-          setToast({
-            title: 'SEOC Geolocation Locked',
-            message: `Terminal positioned at [${coords[0].toFixed(4)}, ${coords[1].toFixed(4)}]`,
-            type: 'low'
-          });
-        },
-        (err) => {
-          // GPS Denied Fallback
-          const fallback = [17.3850, 78.4867];
-          setUserLocation(fallback);
-          setLocating(false);
-          mapRef.current?.flyTo(fallback[0], fallback[1], 14);
-          setToast({
-            title: 'SEOC Master Headquarters',
-            message: 'GPS fallback: Centered on State Disaster Operations Center, Hyderabad.',
-            type: 'info'
-          });
-        },
-        { timeout: 5000 }
-      );
-    } else {
-      const fallback = [17.3850, 78.4867];
-      setUserLocation(fallback);
-      setLocating(false);
-      mapRef.current?.flyTo(fallback[0], fallback[1], 14);
-    }
-  };
-
   return (
     <div className="space-y-4">
-      {/* Toast Notification */}
-      {toast && (
-        <div className="fixed bottom-6 right-6 z-50 animate-in fade-in">
-          <Toast
-            title={toast.title}
-            message={toast.message}
-            type={toast.type}
-            onClose={() => setToast(null)}
-          />
-        </div>
-      )}
-
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-surface p-4 rounded-md border border-app-border">
         <div>
@@ -101,6 +53,7 @@ export const AdminMapPage = () => {
       </div>
 
       <SOSLoadError error={loadError} onRetry={refresh} />
+      {me.asked && <MyLocationNote me={me} />}
 
       {/* Map + Checklist Panel Layout (Admin Version) */}
       <div className="flex flex-col lg:flex-row items-start gap-4">
@@ -112,7 +65,7 @@ export const AdminMapPage = () => {
             height="580px"
             center={HYDERABAD_CENTER}
             zoom={12}
-            userLocation={userLocation}
+            userLocation={me.position}
             sosList={openSOS}
             onSelect={(type, data) => setSelectedItem({ type, data })}
           />
@@ -122,9 +75,9 @@ export const AdminMapPage = () => {
             <Legend
               onZoomIn={() => mapRef.current?.zoomIn()}
               onZoomOut={() => mapRef.current?.zoomOut()}
-              onLocateUser={handleLocateSEOC}
+              onLocateUser={me.locate}
               onResetView={() => mapRef.current?.resetView()}
-              locating={locating}
+              locating={me.locating}
             />
           </div>
         </div>

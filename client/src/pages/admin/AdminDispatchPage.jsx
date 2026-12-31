@@ -3,7 +3,7 @@ import { useAuth } from '../../context/AuthContext';
 import { apiFetch } from '../../lib/api';
 import { broadcastSOSEvent, onSOSEvent } from '../../lib/broadcast';
 import { SOSLoadError } from '../../components/common/SOSLoadError';
-import { NoPinNote } from '../../components/common/SOSLocation';
+import { LocationSource } from '../../components/common/SOSLocation';
 import { pinOf } from '../../lib/location';
 import {
   Card,
@@ -735,7 +735,7 @@ export const AdminDispatchPage = () => {
                             {item.landmark}
                           </p>
                         )}
-                        <NoPinNote sos={item} />
+                        <LocationSource sos={item} />
                       </td>
 
                       {/* Distance */}
@@ -850,7 +850,7 @@ export const AdminDispatchPage = () => {
                 <span className="text-muted-text font-medium">Location Address:</span>
                 <span className="text-right text-navy-ink font-medium max-w-xs">{viewingIncident.address}</span>
               </div>
-              {!pinOf(viewingIncident) && <div className="py-2"><NoPinNote sos={viewingIncident} /></div>}
+              <div className="py-2"><LocationSource sos={viewingIncident} /></div>
               {viewingIncident.landmark && (
                 <div className="py-2 flex justify-between">
                   <span className="text-muted-text font-medium">Landmark:</span>

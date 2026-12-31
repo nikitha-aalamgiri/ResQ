@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
-import { useAuth, DEMO_USERS } from '../../context/AuthContext';
+import { useAuth } from '../../context/AuthContext';
+import { DEMO_ENABLED, DEMO_USERS } from '../../lib/demo';
 import { useLang } from '../../context/LangContext';
 import { Card, Button, Badge } from '../../components/ui';
 import { LanguageSelector } from '../../components/common/LanguageSelector';
@@ -160,16 +161,18 @@ export const AdminLogin = () => {
           </form>
 
           {/* Quick Demo Autofill */}
-          <div className="mt-4 pt-3 border-t border-app-border">
-            <button
-              type="button"
-              onClick={handleFillDemo}
-              className="w-full flex items-center justify-center gap-1.5 py-1 px-2.5 text-xs font-medium text-navy-ink bg-app-bg border border-app-border rounded-md hover:bg-[#FAF9F6] transition-colors font-mono"
-            >
-              <KeyRound className="w-3.5 h-3.5 text-teal-deep" />
-              <span>{t('auth.fillDemoAdmin') || 'Autofill Demo Admin (Suresh Reddy)'}</span>
-            </button>
-          </div>
+          {DEMO_ENABLED && (
+            <div className="mt-4 pt-3 border-t border-app-border">
+              <button
+                type="button"
+                onClick={handleFillDemo}
+                className="w-full flex items-center justify-center gap-1.5 py-1 px-2.5 text-xs font-medium text-navy-ink bg-app-bg border border-app-border rounded-md hover:bg-[#FAF9F6] transition-colors font-mono"
+              >
+                <KeyRound className="w-3.5 h-3.5 text-teal-deep" />
+                <span>{t('auth.fillDemoAdmin') || 'Autofill Demo Admin (Suresh Reddy)'}</span>
+              </button>
+            </div>
+          )}
 
           <div className="mt-4 pt-3 border-t border-app-border flex justify-between text-[11px] text-muted-text">
             <Link to="/login" className="hover:text-navy-ink underline">

@@ -34,6 +34,8 @@ import {
   Droplets,
   Layers as LayersIcon
 } from 'lucide-react';
+import { MyLocationNote } from '../../components/common/MyLocation';
+import { useFlyToMe, useMyLocation } from '../../lib/useMyLocation';
 import { FloodMap, Layers, Legend } from '../../components/map';
 import { HYDERABAD_CENTER } from '../../data/mockData';
 
@@ -69,8 +71,8 @@ export const AdminDashboard = () => {
     rainfall: true,
   });
 
-  const [userLocation, setUserLocation] = useState(null);
-  const [locating, setLocating] = useState(false);
+  const me = useMyLocation('on-tap');
+  useFlyToMe(mapRef, me);
 
   // Dynamic Live Stats (Requirement: 5 tinted stat cards updated by Realtime without refresh)
   const [incidents, setIncidents] = useState([]);
@@ -191,37 +193,6 @@ export const AdminDashboard = () => {
 
   const handleToggleLayer = (key) => {
     setLayers((prev) => ({ ...prev, [key]: !prev[key] }));
-  };
-
-  const handleLocateSEOC = () => {
-    setLocating(true);
-    if ('geolocation' in navigator) {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          const coords = [pos.coords.latitude, pos.coords.longitude];
-          setUserLocation(coords);
-          setLocating(false);
-          mapRef.current?.flyTo(coords[0], coords[1], 14);
-          setToast({
-            title: 'SEOC Geolocation Locked',
-            message: `Terminal located at [${coords[0].toFixed(4)}, ${coords[1].toFixed(4)}]`,
-            type: 'low',
-          });
-        },
-        () => {
-          const fallback = [17.385, 78.4867];
-          setUserLocation(fallback);
-          setLocating(false);
-          mapRef.current?.flyTo(fallback[0], fallback[1], 14);
-        },
-        { timeout: 5000 }
-      );
-    } else {
-      const fallback = [17.385, 78.4867];
-      setUserLocation(fallback);
-      setLocating(false);
-      mapRef.current?.flyTo(fallback[0], fallback[1], 14);
-    }
   };
 
   const handleSignOut = async () => {
@@ -568,7 +539,7 @@ export const AdminDashboard = () => {
                   height="460px"
                   center={HYDERABAD_CENTER}
                   zoom={12}
-                  userLocation={userLocation}
+                  userLocation={me.position}
                   sosList={incidents.filter((i) => i.status !== 'RESOLVED')}
                 />
 
@@ -577,9 +548,9 @@ export const AdminDashboard = () => {
                   <Legend
                     onZoomIn={() => mapRef.current?.zoomIn()}
                     onZoomOut={() => mapRef.current?.zoomOut()}
-                    onLocateUser={handleLocateSEOC}
+                    onLocateUser={me.locate}
                     onResetView={() => mapRef.current?.resetView()}
-                    locating={locating}
+                    locating={me.locating}
                   />
                 </div>
               </div>

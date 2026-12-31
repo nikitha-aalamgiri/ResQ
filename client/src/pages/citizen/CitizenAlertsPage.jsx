@@ -3,6 +3,8 @@ import { Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useLang } from '../../context/LangContext';
 import { apiFetch } from '../../lib/api';
+import { MyLocationNote } from '../../components/common/MyLocation';
+import { useMyLocation } from '../../lib/useMyLocation';
 import { onSOSEvent } from '../../lib/broadcast';
 import {
   Card,
@@ -39,22 +41,27 @@ export const CitizenAlertsPage = () => {
   const { user } = useAuth();
   const { lang, t } = useLang();
 
+  const me = useMyLocation();
+  const [myLat, myLng] = me.position || [];
   const [alerts, setAlerts] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [activeTab, setActiveTab] = useState('All');
   const [selectedAlertForModal, setSelectedAlertForModal] = useState(null);
   const [toast, setToast] = useState(null);
   const [unreadIds, setUnreadIds] = useState(new Set(['ALT-101', 'ALT-102']));
 
-  // Fetch alerts with citizen coordinates
+  // All alerts. With a known position the server also says which areas the person is in.
   const fetchAlerts = async () => {
     try {
-      const res = await apiFetch('/alerts?lat=17.3750&lng=78.4867');
+      const res = await apiFetch(myLat === undefined ? '/alerts' : `/alerts?lat=${myLat}&lng=${myLng}`);
       if (res.success && Array.isArray(res.data)) {
         setAlerts(res.data);
+        setLoadFailed(false);
       }
     } catch (err) {
       console.warn('Failed to load alerts feed:', err);
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
@@ -71,7 +78,7 @@ export const CitizenAlertsPage = () => {
 
         setToast({
           title: `EMERGENCY ALERT: ${event.alert.title}`,
-          message: event.alert.translations?.[lang] || event.alert.description || 'Emergency alert issued for your area.',
+          message: event.alert.translations?.[lang] || event.alert.description || '',
           type: event.alert.severity === 'critical' ? 'critical' : 'high',
         });
       }
@@ -82,7 +89,7 @@ export const CitizenAlertsPage = () => {
       unsubscribe();
       clearInterval(interval);
     };
-  }, [lang]);
+  }, [lang, myLat, myLng]);
 
   // Tab Filtering (Requirement: tabs All, Flood Alerts, Shelters, Roads, Resources)
   const filteredAlerts = useMemo(() => {
@@ -240,10 +247,16 @@ export const CitizenAlertsPage = () => {
 
       {/* Alert Cards List (Requirement: Color-coded cards matching mockup, title, time, short message, chevron) */}
       <div className="space-y-3">
-        {filteredAlerts.length === 0 ? (
+        <MyLocationNote me={me} note={t('location.noOwnAlerts')} />
+        {loadFailed && (
+          <p role="alert" className="p-3 rounded-md border border-[#F8D2D0] bg-[#FDF2F2] text-xs font-semibold text-[#B42318]">
+            {t('alerts.loadFailed')}
+          </p>
+        )}
+        {filteredAlerts.length === 0 && (loading || loadFailed) ? null : filteredAlerts.length === 0 ? (
           <div className="p-12 text-center bg-surface border border-app-border rounded-md text-xs text-muted-text font-mono">
             <CheckCircle2 className="w-8 h-8 text-[#3B7A57] mx-auto mb-2" />
-            No active advisories in this category. System monitoring regular drainage.
+            {t('alerts.none')}
           </div>
         ) : (
           filteredAlerts.map((alert) => {
@@ -274,6 +287,9 @@ export const CitizenAlertsPage = () => {
                     <span className="text-[11px] font-mono text-muted-text">
                       {formatTime(alert.created_at)}
                     </span>
+                    {me.position && alert.is_inside_user_area && (
+                      <span className="text-[11px] font-bold text-[#B42318]">{t('location.alertForYou')}</span>
+                    )}
                     {isUnread && (
                       <span className="w-2 h-2 rounded-full bg-[#B42318]" title="Unread alert" />
                     )}

@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useSOSList } from '../../lib/useSOSList';
 import { SOSLoadError } from '../../components/common/SOSLoadError';
-import { NoPinNote } from '../../components/common/SOSLocation';
+import { LocationSource } from '../../components/common/SOSLocation';
 import { pinOf } from '../../lib/location';
 import {
   Card,
@@ -143,7 +143,8 @@ export const MyTasksPage = () => {
                     <span className="truncate">{task.address || task.location}</span>
                   </div>
                   <span className="text-[11px] font-mono text-muted-text shrink-0">
-                    {pinOf(task) ? `Pin: ${pinOf(task).map((n) => n.toFixed(4)).join(', ')}` : <NoPinNote sos={task} />}
+                    {pinOf(task) && <span className="block">{pinOf(task).map((n) => n.toFixed(4)).join(', ')}</span>}
+                    <LocationSource sos={task} />
                   </span>
                 </div>
 

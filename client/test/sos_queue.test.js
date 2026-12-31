@@ -43,6 +43,33 @@ const answers = (status, message) => async () => {
 };
 const sos = (extra = {}) => ({ client_request_id: newRequestId(), type: 'trapped', latitude: 17.3, longitude: 78.4, ...extra });
 
+describe('Too many SOS in a short time (429)', () => {
+  it('the SOS is kept on the phone, and sent by itself once the limit is over', async () => {
+    const storage = makePhone();
+    const server = makeServer();
+    let limited = true;
+    const send = (route, options) => (limited ? answers(429, 'Too many')() : server.send(route, options));
+    const payload = sos({ photo: 'data:image/jpeg;base64,AAAA' });
+
+    const result = await submitSOS({ payload, userId: 'u1', send, storage });
+    assert.deepEqual([result.state, result.limited], ['kept', true]);
+
+    // The 30-second retry, still too early: it stays, and it is not marked as refused
+    assert.deepEqual(await sendUnsentSOS({ userId: 'u1', send, storage }), []);
+    const [waiting] = getUnsentSOS('u1', storage);
+    assert.equal(waiting.payload.client_request_id, payload.client_request_id);
+    assert.equal(waiting.refused, null);
+
+    // A later retry, without the person doing anything
+    limited = false;
+    const [sent] = await sendUnsentSOS({ userId: 'u1', send, storage });
+    assert.equal(sent.sos.id, 'FQ2000');
+    assert.equal(await sent.photo, true);
+    assert.equal(server.saved.size, 1);
+    assert.equal(hasUnsentSOS(storage), false);
+  });
+});
+
 describe('Unsent SOS on the phone', () => {
   let storage;
   beforeEach(() => {

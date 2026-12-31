@@ -33,7 +33,11 @@ import {
   Users
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
+import { isSimulated } from '../../lib/demo';
 import { FloodMap } from '../../components/map/FloodMap';
+import { MyLocationNote } from '../../components/common/MyLocation';
+import { sheltersFrom } from '../../lib/location';
+import { useMyLocation } from '../../lib/useMyLocation';
 import { useLang } from '../../context/LangContext';
 import { getCachedShelters, saveCachedShelters } from '../../lib/offlineStore';
 
@@ -41,12 +45,12 @@ export function CitizenSheltersPage() {
   const navigate = useNavigate();
   const { t, formatDistance, formatDuration, formatNumber } = useLang();
 
-  // Citizen Reference Location (Hyderabad Musi Basin default)
-  const [userLocation, setUserLocation] = useState([17.3750, 78.4830]);
-  const [locating, setLocating] = useState(false);
+  // Distances are measured on the phone, and only when it knows where it is
+  const me = useMyLocation('now');
 
   // Shelter Data
-  const [shelters, setShelters] = useState([]);
+  const [loadedShelters, setShelters] = useState([]);
+  const shelters = sheltersFrom(me.position, loadedShelters);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
@@ -58,12 +62,12 @@ export function CitizenSheltersPage() {
   // Map Modal State for "View on Map"
   const [selectedShelterForMap, setSelectedShelterForMap] = useState(null);
 
-  // Fetch shelters with distance calculation & offline cache fallback
+  // Fetch shelters, with offline cache fallback
   const fetchShelters = async () => {
     setLoading(true);
     setError(null);
 
-    const isOffline = !navigator.onLine || localStorage.getItem('resq_simulated_offline') === 'true';
+    const isOffline = !navigator.onLine || isSimulated('resq_simulated_offline');
     if (isOffline) {
       const cached = getCachedShelters();
       setShelters(cached);
@@ -72,7 +76,7 @@ export function CitizenSheltersPage() {
     }
 
     try {
-      const res = await apiFetch(`/shelters?lat=${userLocation[0]}&lng=${userLocation[1]}`);
+      const res = await apiFetch('/shelters');
       if (res && res.data) {
         setShelters(res.data);
         saveCachedShelters(res.data);
@@ -92,27 +96,7 @@ export function CitizenSheltersPage() {
 
   useEffect(() => {
     fetchShelters();
-  }, [userLocation]);
-
-  // GPS Locate Action
-  const handleLocateMe = () => {
-    setLocating(true);
-    if ('geolocation' in navigator) {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          setUserLocation([pos.coords.latitude, pos.coords.longitude]);
-          setLocating(false);
-        },
-        () => {
-          // Keep current coords
-          setLocating(false);
-        },
-        { timeout: 5000 }
-      );
-    } else {
-      setLocating(false);
-    }
-  };
+  }, []);
 
   // Filter & Sort Logic
   const filteredShelters = shelters.filter((s) => {
@@ -129,7 +113,7 @@ export function CitizenSheltersPage() {
 
   filteredShelters.sort((a, b) => {
     if (sortBy === 'distance') {
-      return (a.distance_km || 0) - (b.distance_km || 0);
+      return (a.distance_km ?? 0) - (b.distance_km ?? 0); // all known, or none
     }
     if (sortBy === 'capacity') {
       return (b.spare_capacity || 0) - (a.spare_capacity || 0);
@@ -193,25 +177,8 @@ export function CitizenSheltersPage() {
           </div>
         </div>
 
-        {/* Location Indicator & GPS Refresh */}
-        <div className="mt-5 p-2 rounded-md bg-white/10 border border-white/20 flex flex-col sm:flex-row items-center justify-between gap-2.5 text-xs text-white">
-          <div className="flex items-center gap-2 px-2">
-            <MapPin className="w-4 h-4 text-teal-light shrink-0" />
-            <span>Calculating distances from: </span>
-            <span className="font-mono font-semibold text-white">
-              {userLocation[0].toFixed(4)}° N, {userLocation[1].toFixed(4)}° E (Musi Basin)
-            </span>
-          </div>
-
-          <button
-            type="button"
-            onClick={handleLocateMe}
-            disabled={locating}
-            className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded bg-white/15 hover:bg-white/25 border border-white/20 text-white text-xs font-semibold transition-colors"
-          >
-            <Navigation className={`w-3.5 h-3.5 ${locating ? 'animate-spin' : ''}`} />
-            <span>{locating ? t('acquiringGps') : t('useCurrentLocation')}</span>
-          </button>
+        <div className="mt-5 p-2.5 rounded-md bg-surface">
+          <MyLocationNote me={me} note={t('location.noDistances')} />
         </div>
       </div>
 
@@ -326,11 +293,13 @@ export function CitizenSheltersPage() {
                         <div className="text-left sm:text-right shrink-0">
                           <div className="flex items-center sm:justify-end gap-1.5 font-mono text-sm font-bold text-navy-ink">
                             <Milestone className="w-4 h-4 text-teal-deep" />
-                            <span>{formatDistance(shelter.distance_km || 2.8)}</span>
+                            <span>{shelter.distance_km === null ? t('location.distanceNotKnown') : formatDistance(shelter.distance_km)}</span>
                           </div>
-                          <span className="text-[11px] text-muted-text font-mono block">
-                            ~{formatDuration(shelter.drive_time_min || 12)}
-                          </span>
+                          {shelter.drive_time_min !== null && (
+                            <span className="text-[11px] text-muted-text font-mono block">
+                              ~{formatDuration(shelter.drive_time_min)}
+                            </span>
+                          )}
                         </div>
                       </div>
 
@@ -463,7 +432,7 @@ export function CitizenSheltersPage() {
                 zoom={14}
                 destination={[selectedShelterForMap.lat, selectedShelterForMap.lng]}
                 destinationLabel={selectedShelterForMap.name}
-                userLocation={userLocation}
+                userLocation={me.position}
                 layers={{
                   zones: true,
                   shelters: true,
@@ -479,7 +448,7 @@ export function CitizenSheltersPage() {
               <div>
                 <p className="font-bold text-navy-ink">{selectedShelterForMap.address}</p>
                 <p className="text-muted-text font-mono text-[11px] mt-0.5">
-                  Distance: {selectedShelterForMap.distance_km || '2.8'} km • Available Beds: {selectedShelterForMap.spare_capacity}
+                  {selectedShelterForMap.distance_km === null ? t('location.distanceNotKnown') : `Distance: ${selectedShelterForMap.distance_km} km`} • Available Beds: {selectedShelterForMap.spare_capacity}
                 </p>
               </div>
 

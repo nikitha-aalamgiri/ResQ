@@ -1,8 +1,9 @@
 import { supabase } from './supabase';
+import { readDemoLogin } from './demo';
 
 export const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 
-/** The live Supabase session token, or else the demo drill token. */
+/** The live Supabase session token, or else the demo token (only when demo is on). */
 export async function getAuthToken() {
   try {
     const { data: { session }, error } = await supabase.auth.getSession();
@@ -11,7 +12,7 @@ export async function getAuthToken() {
   } catch (err) {
     console.warn('[api] No session token:', err.message);
   }
-  return localStorage.getItem('floodwatch_auth_token');
+  return readDemoLogin()?.token ?? null;
 }
 
 /**

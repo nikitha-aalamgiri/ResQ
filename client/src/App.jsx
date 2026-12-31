@@ -64,6 +64,7 @@ import { AdminUsersPage } from './pages/admin/AdminUsersPage';
 import { AdminSettingsPage } from './pages/admin/AdminSettingsPage';
 import { AdminReportsPage } from './pages/admin/AdminReportsPage';
 import { AdminDemoPage } from './pages/admin/AdminDemoPage';
+import { DEMO_ENABLED } from './lib/demo';
 
 // ErrorBoundary & UI Components
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, Badge, Button, ErrorBoundary } from './components/ui';
@@ -594,16 +595,18 @@ export function App() {
               </ProtectedRoute>
             }
           />
-          <Route
-            path="/admin/demo"
-            element={
-              <ProtectedRoute allowedRoles={['admin']}>
-                <AppShell>
-                  <AdminDemoPage />
-                </AppShell>
-              </ProtectedRoute>
-            }
-          />
+          {DEMO_ENABLED && (
+            <Route
+              path="/admin/demo"
+              element={
+                <ProtectedRoute allowedRoles={['admin']}>
+                  <AppShell>
+                    <AdminDemoPage />
+                  </AppShell>
+                </ProtectedRoute>
+              }
+            />
+          )}
 
           {/* Catch-all Fallback */}
           <Route path="*" element={<RootRedirect />} />

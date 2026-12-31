@@ -4,31 +4,24 @@ import { getSOSById } from './sosStore.js';
 
 // In-Memory store for offline/demo operation
 const inMemorySmsLogs = [];
-// In-Memory rate limit tracking: userId -> Array of timestamps (ms)
+// In-Memory rate limit tracking: person or phone number -> Array of timestamps (ms)
 const rateLimitBuckets = new Map();
 
 const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
 const MAX_SMS_PER_WINDOW = 6;
 
 /**
- * Checks whether user has exceeded the rate limit of 6 SMS / 10 minutes
- * @param {string} userId
- * @returns {boolean} true if allowed, false if rate limited
+ * At most 6 SMS in 10 minutes per person, and also per phone number. Without the second
+ * count, somebody with many accounts could flood one stranger's phone.
+ * @returns {boolean} true if this SMS may be sent (and it is counted)
  */
-function checkAndRecordRateLimit(userId) {
-  if (!userId) return true;
+function checkAndRecordRateLimit(userId, phone) {
   const now = Date.now();
-  const cutoff = now - RATE_LIMIT_WINDOW_MS;
-
-  const timestamps = (rateLimitBuckets.get(userId) || []).filter((t) => t > cutoff);
-  if (timestamps.length >= MAX_SMS_PER_WINDOW) {
-    rateLimitBuckets.set(userId, timestamps);
-    return false;
-  }
-
-  timestamps.push(now);
-  rateLimitBuckets.set(userId, timestamps);
-  return true;
+  const keys = [userId && `user:${userId}`, `phone:${String(phone).replace(/\D/g, '').slice(-10)}`].filter(Boolean);
+  const recent = keys.map((key) => (rateLimitBuckets.get(key) || []).filter((t) => t > now - RATE_LIMIT_WINDOW_MS));
+  const allowed = recent.every((times) => times.length < MAX_SMS_PER_WINDOW);
+  keys.forEach((key, i) => rateLimitBuckets.set(key, allowed ? [...recent[i], now] : recent[i]));
+  return allowed;
 }
 
 /**
@@ -254,8 +247,8 @@ export async function notifySosEvent({ sosId, eventType, extra = {} }) {
       return { status: 'skipped', reason: 'DUPLICATE_EVENT' };
     }
 
-    // 6. Rate Limit Check (6 SMS per user per 10 minutes)
-    const withinRateLimit = checkAndRecordRateLimit(userId);
+    // 6. Rate Limit Check (6 SMS per person and per phone number in 10 minutes)
+    const withinRateLimit = checkAndRecordRateLimit(userId, citizenPhone);
     if (!withinRateLimit) {
       console.warn(`[SMS Notification] Rate limit exceeded for user ${userId}. Logging 'failed' (SMS_RATE_LIMITED).`);
       await recordSmsLog({

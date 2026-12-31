@@ -69,6 +69,14 @@ export function createFakeSupabase(db, { users = {} } = {}) {
   function where(params, values) {
     const conditions = [];
     for (const [key, raw] of params) {
+      if (key === 'or') { // or=(status.eq.WAITING,assigned_responder_id.eq.some-id)
+        const parts = raw.slice(1, -1).split(',').map((part) => {
+          const [, column, value] = /^(\w+)\.eq\.(.*)$/.exec(part);
+          return `t.${name(column)}::text = $${values.push(value)}`;
+        });
+        conditions.push(`(${parts.join(' OR ')})`);
+        continue;
+      }
       if (['select', 'order', 'offset', 'limit', 'columns'].includes(key) || key.includes('.')) continue;
       const [, op, value] = /^(eq|in)\.(.*)$/s.exec(raw) || [];
       if (op === 'eq') values.push(value);
@@ -120,7 +128,8 @@ export function createFakeSupabase(db, { users = {} } = {}) {
     state.calls.push(`${method} ${pathname}`);
 
     if (pathname === '/auth/v1/user') {
-      const id = users[headers.authorization?.split(' ')[1]];
+      const token = headers.authorization?.split(' ')[1];
+      const id = Object.hasOwn(users, token) ? users[token] : null;
       return id
         ? { status: 200, body: { id, email: `${id}@example.com`, aud: 'authenticated', role: 'authenticated', user_metadata: {} } }
         : { status: 403, body: { code: 403, error_code: 'bad_jwt', msg: 'bad token' } };

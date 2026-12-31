@@ -4,7 +4,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useLang } from '../../context/LangContext';
 import { apiFetch } from '../../lib/api';
 import { pinOf } from '../../lib/location';
-import { NoPinNote } from '../../components/common/SOSLocation';
+import { LocationSource } from '../../components/common/SOSLocation';
 import { broadcastSOSEvent } from '../../lib/broadcast';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, Badge, Button, Modal, Toast, PhotoPicker } from '../../components/ui';
 import {
@@ -85,6 +85,7 @@ export const UpdateStatusPage = () => {
         }
       }
     } catch (err) {
+      if (err.status === 404) setIncident(null); // another team has it now
       setLoadError(err.message);
     } finally {
       setLoading(false);
@@ -294,7 +295,7 @@ export const UpdateStatusPage = () => {
             <p className="text-[11px] text-muted-text mt-0.5">
               Citizen: {incident.citizen_name} • {incident.address}
             </p>
-            <NoPinNote sos={incident} />
+            <LocationSource sos={incident} />
           </div>
         </div>
       </div>

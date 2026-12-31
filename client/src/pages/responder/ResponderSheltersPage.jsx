@@ -31,17 +31,22 @@ import {
   ChevronRight
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
+import { sheltersFrom } from '../../lib/location';
+import { MyLocationNote } from '../../components/common/MyLocation';
+import { useMyLocation } from '../../lib/useMyLocation';
 import { FloodMap } from '../../components/map/FloodMap';
 
 export function ResponderSheltersPage() {
   const navigate = useNavigate();
   const mapRef = useRef(null);
 
-  // Field Unit Location (Amberpet Station Alpha default)
-  const responderCoords = [17.3780, 78.5020];
+  // Distances are measured on the phone, and only when it knows where it is
+  const me = useMyLocation('now');
 
   // Shelter List State
-  const [shelters, setShelters] = useState([]);
+  const [loadedShelters, setShelters] = useState([]);
+  // Nearest first when the distances are known
+  const shelters = sheltersFrom(me.position, loadedShelters).sort((a, b) => (a.distance_km ?? 0) - (b.distance_km ?? 0));
   const [loading, setLoading] = useState(true);
   const [selectedShelterId, setSelectedShelterId] = useState(null);
 
@@ -52,7 +57,7 @@ export function ResponderSheltersPage() {
   const fetchShelters = async () => {
     setLoading(true);
     try {
-      const res = await apiFetch(`/shelters?lat=${responderCoords[0]}&lng=${responderCoords[1]}`);
+      const res = await apiFetch('/shelters');
       if (res && res.data) {
         setShelters(res.data);
         if (res.data.length > 0 && !selectedShelterId) {
@@ -120,6 +125,7 @@ export function ResponderSheltersPage() {
 
   return (
     <div className="max-w-7xl mx-auto space-y-5 pb-16">
+      <MyLocationNote me={me} note="So distances to the shelters are not shown." />
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-surface p-4 rounded-md border border-app-border">
         <div>
@@ -226,7 +232,7 @@ export function ResponderSheltersPage() {
                       {/* Distance & Telemetry */}
                       <div className="flex items-center justify-between text-xs font-mono">
                         <span className="text-teal-deep font-semibold">
-                          {s.distance_km || '2.8'} km • ~{s.drive_time_min || '12'} min
+                          {s.distance_km === null ? 'Distance not known' : `${s.distance_km} km • ~${s.drive_time_min} min`}
                         </span>
                         <span className={s.spare_capacity > 0 ? 'text-[#3B7A57] font-bold' : 'text-[#B42318] font-bold'}>
                           {s.spare_capacity} Beds Free
@@ -309,7 +315,7 @@ export function ResponderSheltersPage() {
               height="650px"
               center={selectedShelter ? [selectedShelter.lat, selectedShelter.lng] : [17.4010, 78.4740]}
               zoom={13}
-              userLocation={responderCoords}
+              userLocation={me.position}
               destination={selectedShelter ? [selectedShelter.lat, selectedShelter.lng] : null}
               destinationLabel={selectedShelter?.name}
               layers={{

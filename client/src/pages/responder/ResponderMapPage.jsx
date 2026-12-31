@@ -1,4 +1,6 @@
 import React, { useState, useRef } from 'react';
+import { MyLocationNote } from '../../components/common/MyLocation';
+import { useFlyToMe, useMyLocation } from '../../lib/useMyLocation';
 import { FloodMap, Layers, Legend } from '../../components/map';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, Badge, Button, Modal, Toast } from '../../components/ui';
 import { HYDERABAD_CENTER } from '../../data/mockData';
@@ -7,7 +9,7 @@ import { apiFetch } from '../../lib/api';
 import { broadcastSOSEvent } from '../../lib/broadcast';
 import { useSOSList } from '../../lib/useSOSList';
 import { SOSLoadError } from '../../components/common/SOSLoadError';
-import { NoPinNote } from '../../components/common/SOSLocation';
+import { LocationSource } from '../../components/common/SOSLocation';
 import { pinOf } from '../../lib/location';
 import { Radio, Phone, Users, AlertTriangle, Send, CheckCircle2, Shield, Navigation } from 'lucide-react';
 
@@ -27,8 +29,8 @@ export const ResponderMapPage = () => {
     rainfall: false,
   });
 
-  const [userLocation, setUserLocation] = useState([17.3780, 78.5020]); // NDRF Unit 3 base
-  const [locating, setLocating] = useState(false);
+  const me = useMyLocation('now');
+  useFlyToMe(mapRef, me);
   const [selectedId, setSelectedId] = useState(null);
   const [claiming, setClaiming] = useState(false);
   const selectedIncident = incidents.find((i) => i.id === selectedId) || null;
@@ -41,43 +43,6 @@ export const ResponderMapPage = () => {
 
   const handleToggleLayer = (key) => {
     setLayers((prev) => ({ ...prev, [key]: !prev[key] }));
-  };
-
-  const handleLocateResponder = () => {
-    setLocating(true);
-    if ('geolocation' in navigator) {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          const coords = [pos.coords.latitude, pos.coords.longitude];
-          setUserLocation(coords);
-          setLocating(false);
-          mapRef.current?.flyTo(coords[0], coords[1], 15);
-          setToast({
-            title: 'Responder Telemetry Acquired',
-            message: `Unit GPS locked at [${coords[0].toFixed(4)}, ${coords[1].toFixed(4)}]`,
-            type: 'low'
-          });
-        },
-        (err) => {
-          // GPS Denied Fallback
-          const fallback = [17.3780, 78.5020];
-          setUserLocation(fallback);
-          setLocating(false);
-          mapRef.current?.flyTo(fallback[0], fallback[1], 15);
-          setToast({
-            title: 'Responder Base Fallback',
-            message: 'GPS unavailable. Centered on NDRF Boat Unit 3 deployment coordinates.',
-            type: 'info'
-          });
-        },
-        { timeout: 5000 }
-      );
-    } else {
-      const fallback = [17.3780, 78.5020];
-      setUserLocation(fallback);
-      setLocating(false);
-      mapRef.current?.flyTo(fallback[0], fallback[1], 15);
-    }
   };
 
   // Called when popup or list clicks an incident
@@ -155,6 +120,7 @@ export const ResponderMapPage = () => {
       </div>
 
       <SOSLoadError error={loadError} onRetry={refresh} />
+      <MyLocationNote me={me} />
 
       {/* Map View */}
       <div className="relative">
@@ -164,7 +130,7 @@ export const ResponderMapPage = () => {
           height="550px"
           center={HYDERABAD_CENTER}
           zoom={13}
-          userLocation={userLocation}
+          userLocation={me.position}
           sosList={openSOS}
           onSelect={handleSelectIncident}
         />
@@ -174,9 +140,9 @@ export const ResponderMapPage = () => {
           <Legend
             onZoomIn={() => mapRef.current?.zoomIn()}
             onZoomOut={() => mapRef.current?.zoomOut()}
-            onLocateUser={handleLocateResponder}
+            onLocateUser={me.locate}
             onResetView={() => mapRef.current?.resetView()}
-            locating={locating}
+            locating={me.locating}
           />
         </div>
       </div>
@@ -241,9 +207,8 @@ export const ResponderMapPage = () => {
             )}
 
             <div className="p-2 border border-app-border rounded bg-app-bg text-[11px] font-mono">
-              {pinOf(selectedIncident)
-                ? `Map pin: ${pinOf(selectedIncident).map((n) => n.toFixed(4)).join(', ')}`
-                : <NoPinNote sos={selectedIncident} />}
+              {pinOf(selectedIncident) && <p>{pinOf(selectedIncident).map((n) => n.toFixed(4)).join(', ')}</p>}
+              <LocationSource sos={selectedIncident} />
             </div>
           </div>
         )}

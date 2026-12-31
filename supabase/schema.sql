@@ -122,6 +122,8 @@ CREATE TABLE IF NOT EXISTS sos_requests (
   special_needs text,           -- e.g. 'Elderly, Infant, Diabetic'
   latitude double precision NOT NULL,   -- 'NaN' = no pin was given, only the words in address
   longitude double precision NOT NULL,
+  location_source text NOT NULL DEFAULT 'unknown'  -- how the place was found
+    CHECK (location_source IN ('gps', 'pin', 'words', 'unknown')),
   address text NOT NULL,
   landmark text,
   assigned_responder_id uuid REFERENCES profiles(id) ON DELETE SET NULL,
@@ -131,6 +133,10 @@ CREATE TABLE IF NOT EXISTS sos_requests (
   updated_at timestamptz NOT NULL DEFAULT now(),
   resolved_at timestamptz
 );
+
+-- For a database made before migration 007. On a new one this changes nothing.
+ALTER TABLE sos_requests ADD COLUMN IF NOT EXISTS location_source text NOT NULL DEFAULT 'unknown'
+    CHECK (location_source IN ('gps', 'pin', 'words', 'unknown'));
 
 -- Table: sos_status_log (Audit trail & lifecycle milestones for distress incidents)
 CREATE TABLE IF NOT EXISTS sos_status_log (
@@ -424,6 +430,10 @@ CREATE TRIGGER trg_guard_sos_status
 -- the other. They run with the rights of the caller, and only the server may call them.
 -- They answer {"result": "OK" or a reason, "sos": the row}.
 
+-- Two versions of create_sos would make every call ambiguous, so the one from before
+-- migration 007 goes first.
+DROP FUNCTION IF EXISTS public.create_sos(uuid, uuid, text, text, text, text, integer, boolean, text, double precision, double precision, text, text);
+
 CREATE OR REPLACE FUNCTION public.create_sos(
   p_client_request_id uuid,
   p_citizen_id uuid,
@@ -437,7 +447,8 @@ CREATE OR REPLACE FUNCTION public.create_sos(
   p_latitude double precision,
   p_longitude double precision,
   p_address text,
-  p_landmark text
+  p_landmark text,
+  p_location_source text DEFAULT 'unknown'
 )
 RETURNS jsonb
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $$
@@ -450,11 +461,13 @@ BEGIN
   IF NOT FOUND THEN
     INSERT INTO public.sos_requests (
       client_request_id, citizen_id, citizen_name, citizen_phone, priority, emergency_type,
-      people_count, anyone_injured, special_needs, latitude, longitude, address, landmark
+      people_count, anyone_injured, special_needs, latitude, longitude, address, landmark,
+      location_source
     ) VALUES (
       p_client_request_id, p_citizen_id, p_citizen_name, p_citizen_phone,
       p_priority::public.priority_level, p_emergency_type,
-      p_people_count, p_anyone_injured, p_special_needs, p_latitude, p_longitude, p_address, p_landmark
+      p_people_count, p_anyone_injured, p_special_needs, p_latitude, p_longitude, p_address, p_landmark,
+      COALESCE(p_location_source, 'unknown')
     )
     ON CONFLICT (client_request_id) DO NOTHING
     RETURNING * INTO v_sos;
@@ -611,7 +624,7 @@ $$;
 REVOKE ALL ON FUNCTION
   public.guard_sos_status_transition(),
   public.generate_sos_id(),
-  public.create_sos(uuid, uuid, text, text, text, text, integer, boolean, text, double precision, double precision, text, text),
+  public.create_sos(uuid, uuid, text, text, text, text, integer, boolean, text, double precision, double precision, text, text, text),
   public.claim_sos(text, uuid, text, text, jsonb),
   public.assign_sos(text, uuid, uuid, uuid, text, text, jsonb),
   public.update_sos_status(text, text, uuid, boolean, text, text, jsonb)
@@ -619,7 +632,7 @@ FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION
   public.guard_sos_status_transition(),
   public.generate_sos_id(),
-  public.create_sos(uuid, uuid, text, text, text, text, integer, boolean, text, double precision, double precision, text, text),
+  public.create_sos(uuid, uuid, text, text, text, text, integer, boolean, text, double precision, double precision, text, text, text),
   public.claim_sos(text, uuid, text, text, jsonb),
   public.assign_sos(text, uuid, uuid, uuid, text, text, jsonb),
   public.update_sos_status(text, text, uuid, boolean, text, text, jsonb)

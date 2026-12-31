@@ -20,6 +20,7 @@ const OLD_SQL_DIR = path.resolve(here, '../fixtures/before-006');
 export const readSql = (file) => fs.readFileSync(path.join(SQL_DIR, file), 'utf8').replace(/\r\n/g, '\n');
 const readOldSql = (file) => fs.readFileSync(path.join(OLD_SQL_DIR, file), 'utf8').replace(/\r\n/g, '\n');
 export const MIGRATION_006 = 'migrations/006_sos_source_of_truth.sql';
+export const MIGRATION_007 = 'migrations/007_location_source.sql';
 
 const SUPABASE_STUB = `
   CREATE ROLE anon NOLOGIN;

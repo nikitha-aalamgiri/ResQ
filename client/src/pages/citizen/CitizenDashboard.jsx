@@ -22,6 +22,8 @@ import {
 } from 'lucide-react';
 import { useLang } from '../../context/LangContext';
 import { HazardReportModal } from '../../components/common/HazardReportModal';
+import { MyLocationNote } from '../../components/common/MyLocation';
+import { useFlyToMe, useMyLocation } from '../../lib/useMyLocation';
 import { PrepareOfflineCard } from '../../components/offline/PrepareOfflineCard';
 
 export const CitizenDashboard = () => {
@@ -42,9 +44,14 @@ export const CitizenDashboard = () => {
   });
 
   // Location & Risk State
-  const [userCoords, setUserCoords] = useState([17.3750, 78.4867]);
-  const [riskData, setRiskData] = useState(null);
-  const [locating, setLocating] = useState(false);
+  const me = useMyLocation();
+  useFlyToMe(mapRef, me);
+  // A place from the search box. It is never treated as the place where the person is.
+  const [searched, setSearched] = useState(null);
+  const place = searched?.position || me.position;
+  const [placeLat, placeLng] = place || [];
+  const [risk, setRisk] = useState({ data: null, failed: false });
+  const riskData = risk.data;
   const [toast, setToast] = useState(null);
 
   // Coming Up Dialog State (For Step 6 & 7 buttons)
@@ -55,15 +62,19 @@ export const CitizenDashboard = () => {
   const [sosLoadFailed, setSosLoadFailed] = useState(false);
   const [showHazardModal, setShowHazardModal] = useState(false);
 
-  // Fetch Risk Assessment for Coordinates
-  const fetchRiskForLocation = async (lat, lng) => {
-    try {
-      const data = await apiFetch(`/risk?lat=${lat}&lng=${lng}`);
-      setRiskData(data);
-    } catch (err) {
-      console.warn('Risk assessment error:', err.message);
-    }
-  };
+  // The risk belongs to one place, so an old answer goes away when the place changes
+  useEffect(() => {
+    setRisk({ data: null, failed: false });
+    if (placeLat === undefined) return undefined;
+    let current = true;
+    apiFetch(`/risk?lat=${placeLat}&lng=${placeLng}`).then(
+      (data) => current && setRisk({ data, failed: false }),
+      () => current && setRisk({ data: null, failed: true })
+    );
+    return () => {
+      current = false;
+    };
+  }, [placeLat, placeLng]);
 
   // Check if citizen has active SOS
   const checkActiveSOS = async () => {
@@ -80,49 +91,13 @@ export const CitizenDashboard = () => {
   };
 
   useEffect(() => {
-    fetchRiskForLocation(userCoords[0], userCoords[1]);
     checkActiveSOS();
   }, []);
 
   // GPS Locator
   const handleLocateUser = () => {
-    setLocating(true);
-    if ('geolocation' in navigator) {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          const coords = [pos.coords.latitude, pos.coords.longitude];
-          setUserCoords(coords);
-          setLocating(false);
-          fetchRiskForLocation(coords[0], coords[1]);
-          mapRef.current?.flyTo(coords[0], coords[1], 15);
-          setToast({
-            title: 'Location Acquired',
-            message: `Position updated to [${coords[0].toFixed(4)}, ${coords[1].toFixed(4)}]`,
-            type: 'low',
-          });
-        },
-        (err) => {
-          // GPS Denied Fallback
-          const fallback = [17.3750, 78.4867];
-          setUserCoords(fallback);
-          setLocating(false);
-          fetchRiskForLocation(fallback[0], fallback[1]);
-          mapRef.current?.flyTo(fallback[0], fallback[1], 15);
-          setToast({
-            title: 'GPS Fallback Active',
-            message: 'GPS unavailable. Positioned in Hyderabad sector.',
-            type: 'info',
-          });
-        },
-        { timeout: 6000 }
-      );
-    } else {
-      const fallback = [17.3750, 78.4867];
-      setUserCoords(fallback);
-      setLocating(false);
-      fetchRiskForLocation(fallback[0], fallback[1]);
-      mapRef.current?.flyTo(fallback[0], fallback[1], 15);
-    }
+    setSearched(null);
+    me.locate();
   };
 
   const handleToggleLayer = (key) => {
@@ -132,14 +107,8 @@ export const CitizenDashboard = () => {
   const handleSelectLocation = (loc) => {
     if (mapRef.current) {
       mapRef.current.flyTo(loc.lat, loc.lng, 15);
-      setUserCoords([loc.lat, loc.lng]);
-      fetchRiskForLocation(loc.lat, loc.lng);
+      setSearched({ name: loc.name || loc.label, position: [loc.lat, loc.lng] });
     }
-  };
-
-  // Mask coordinates (e.g. 17.37**° N, 78.48**° E per Mockup Screen 2)
-  const maskCoordinate = (coord) => {
-    return `${coord.toFixed(2)}**°`;
   };
 
   // Risk styling tokens
@@ -151,12 +120,19 @@ export const CitizenDashboard = () => {
         return { border: 'border-[#FADCC3]', bg: 'bg-[#FEF6EE]', text: 'text-[#B54708]', badge: 'high' };
       case 'medium':
         return { border: 'border-[#F5EDB8]', bg: 'bg-[#FEFAEC]', text: 'text-[#A16207]', badge: 'medium' };
-      default:
+      case 'low':
         return { border: 'border-[#C3E4D1]', bg: 'bg-[#EDF6F1]', text: 'text-[#3B7A57]', badge: 'low' };
+      default: // not known: no colour that promises anything
+        return { border: 'border-app-border', bg: 'bg-[#FAF9F6]', text: 'text-navy-ink', badge: 'default' };
     }
   };
 
-  const currentRiskColor = getRiskColor(riskData?.risk_level || 'high');
+  const currentRiskColor = getRiskColor(riskData?.risk_level);
+  const riskKnown = Boolean(riskData) && riskData.risk_level !== 'unknown';
+  const zoneTitle = riskKnown
+    ? riskData.zone_name
+    : t(riskData ? 'location.outsideZones' : risk.failed ? 'location.riskLoadFailed' : place ? 'location.riskNotKnown' : 'location.notKnown');
+  const generalAdvice = ['location.advice1', 'location.advice2', 'location.advice3', 'location.advice4'].map((key) => t(key));
 
   return (
     <div className="space-y-6 max-w-5xl mx-auto pb-12">
@@ -222,17 +198,17 @@ export const CitizenDashboard = () => {
           <div className="flex items-center gap-2 px-2 text-xs text-white/90 w-full sm:w-auto">
             <MapPin className="w-4 h-4 text-teal-light shrink-0" />
             <span className="truncate">
-              {riskData?.zone_name || 'Detecting flood risk at your current location...'}
+              {me.locating ? t('sos.locationFinding') : zoneTitle}
             </span>
           </div>
           <button
             type="button"
             onClick={handleLocateUser}
-            disabled={locating}
+            disabled={me.locating}
             className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded bg-white text-navy-ink hover:bg-white/90 text-xs font-semibold transition-colors shrink-0"
           >
-            <Navigation className={`w-3.5 h-3.5 text-teal-deep ${locating ? 'animate-spin' : ''}`} />
-            <span>{locating ? t('acquiringGps') : t('useCurrentLocation')}</span>
+            <Navigation className={`w-3.5 h-3.5 text-teal-deep ${me.locating ? 'animate-spin' : ''}`} />
+            <span>{me.locating ? t('acquiringGps') : t('useCurrentLocation')}</span>
           </button>
         </div>
       </div>
@@ -383,15 +359,19 @@ export const CitizenDashboard = () => {
             <div>
               <div className="flex items-center gap-2">
                 <Badge variant={currentRiskColor.badge} size="sm">
-                  {riskData?.risk_level ? `${riskData.risk_level.toUpperCase()} RISK` : 'HIGH INUNDATION RISK'}
+                  {riskKnown ? `${riskData.risk_level.toUpperCase()} RISK` : t('location.riskNotKnown')}
                 </Badge>
-                <span className="text-xs text-muted-text font-mono">
-                  Coordinates: {maskCoordinate(userCoords[0])} N, {maskCoordinate(userCoords[1])} E
-                </span>
+                {place && !searched && <span className="text-xs text-muted-text">{t('location.atYourLocation')}</span>}
               </div>
-              <h2 className="text-lg font-bold text-navy-ink mt-1">
-                {riskData?.zone_name || 'Musi River Basin - Chaderghat Sector'}
-              </h2>
+              {place && (
+                <h2 className="text-lg font-bold text-navy-ink mt-1">
+                  {zoneTitle}
+                </h2>
+              )}
+              {riskData && !riskKnown && <p className="text-xs text-navy-ink">{t('location.outsideZonesHelp')}</p>}
+              {searched && (
+                <p className="text-xs font-semibold text-[#B54708]">{t('location.searchedPlace', { place: searched.name || '' })}</p>
+              )}
             </div>
 
             <Button
@@ -409,18 +389,14 @@ export const CitizenDashboard = () => {
         </CardHeader>
 
         <CardContent className="p-4 sm:p-5 space-y-4">
+          {!searched && <MyLocationNote me={me} note={t('location.noRisk')} />}
           {/* Recommended Actions */}
           <div>
             <h4 className="text-xs font-semibold text-navy-ink uppercase tracking-wider mb-2">
               Recommended Protective Actions:
             </h4>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-              {(riskData?.recommended_actions || [
-                'Move to higher ground immediately (do not wait for water levels to rise)',
-                'Avoid flooded roads and low-lying underpasses',
-                'Keep essential documents, cash, and medicines in waterproof bags',
-                'Follow official instructions from GHMC and SDRF field units'
-              ]).map((action, i) => (
+              {((riskKnown && riskData.recommended_actions) || generalAdvice).map((action, i) => (
                 <div key={i} className="flex items-start gap-2 p-2 rounded bg-app-bg border border-app-border">
                   <span className="w-1.5 h-1.5 rounded-full bg-teal-deep mt-1.5 shrink-0" />
                   <span className="text-navy-ink leading-relaxed">{action}</span>
@@ -498,7 +474,7 @@ export const CitizenDashboard = () => {
               height="440px"
               center={HYDERABAD_CENTER}
               zoom={12}
-              userLocation={userCoords}
+              userLocation={me.position}
             />
             <div className="absolute bottom-4 right-4 z-[400] flex flex-col items-end gap-2">
               <Legend
@@ -506,7 +482,7 @@ export const CitizenDashboard = () => {
                 onZoomOut={() => mapRef.current?.zoomOut()}
                 onLocateUser={handleLocateUser}
                 onResetView={() => mapRef.current?.resetView()}
-                locating={locating}
+                locating={me.locating}
               />
             </div>
           </CardContent>
@@ -544,7 +520,6 @@ export const CitizenDashboard = () => {
       <HazardReportModal
         isOpen={showHazardModal}
         onClose={() => setShowHazardModal(false)}
-        userCoords={userCoords}
       />
     </div>
   );

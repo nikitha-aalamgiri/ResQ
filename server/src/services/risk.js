@@ -145,21 +145,21 @@ export const assessRisk = (lat, lng) => {
     };
   }
 
-  // Otherwise, Safe Zone (Low Risk)
+  // Otherwise we simply have no flood zone on our map here. That does NOT mean it is safe.
   return {
-    risk_level: 'low',
-    zone_name: 'Safe Zone (Greater Hyderabad Elevated Sector)',
-    zone_code: 'SAFE-SECTOR',
-    water_level_meters: 0.15,
-    danger_threshold_meters: 2.50,
-    evacuation_status: 'Normal Operations',
+    risk_level: 'unknown',
+    zone_name: 'Outside mapped flood zones',
+    zone_code: 'NOT-MAPPED',
+    water_level_meters: null,
+    danger_threshold_meters: null,
+    evacuation_status: 'Not known',
     is_inside_zone: false,
     distance_to_hazard_km: minDistanceKm !== Infinity ? parseFloat(minDistanceKm.toFixed(2)) : null,
     recommended_actions: [
-      'Current sector is safe with normal storm runoff drainage',
-      'Keep storm drains clear of debris and avoid unnecessary transit into flooded sectors',
-      'Keep local emergency contacts handy (112 Police, 108 Ambulance, 101 Fire)',
-      'Check FloodWatch live map for road closures before traveling'
+      'This place is not in a flood zone on our map. That does not mean it is safe.',
+      'If water is rising around you, move to higher ground now',
+      'If you are in danger, send an SOS or call 112',
+      'Stay away from flooded roads and underpasses'
     ],
     coordinates: {
       latitude,

@@ -144,7 +144,7 @@ export const SendSOSPage = () => {
   const [pin, setPin] = useState(null);
   const chosen = chooseLocation({ gps, pin, words: landmark });
   const [lat, lng] = chosen?.position || [];
-  const [zoneName, setZoneName] = useState('');
+  const [zone, setZone] = useState(null);
   const [locationNeeded, setLocationNeeded] = useState(false);
   const locationRef = useRef(null);
 
@@ -183,11 +183,11 @@ export const SendSOSPage = () => {
 
   // The name of the area under the pin. Only for the screen; the server works it out itself.
   useEffect(() => {
-    setZoneName('');
+    setZone(null);
     if (lat === undefined) return undefined;
     let current = true;
     apiFetch(`/risk?lat=${lat}&lng=${lng}`).then(
-      (data) => current && setZoneName(data?.zone_name || ''),
+      (data) => current && setZone(data),
       () => {} // the name is not important
     );
     return () => {
@@ -561,7 +561,9 @@ export const SendSOSPage = () => {
                 )}
               </div>
               <div className="p-3 bg-surface border-t border-app-border text-xs flex items-center justify-between">
-                <span className="font-semibold text-navy-ink truncate">{zoneName}</span>
+                <span className="font-semibold text-navy-ink truncate">
+                  {zone && (zone.risk_level === 'unknown' ? t('location.outsideZones') : zone.zone_name)}
+                </span>
                 {chosen?.position && <span className="text-[11px] text-muted-text">Pin is draggable</span>}
               </div>
             </CardContent>
@@ -636,6 +638,7 @@ export const SendSOSPage = () => {
                     {t(notSent.state === 'kept' ? 'sos.notSentTitle' : 'sos.notSentFinalTitle')}
                   </h4>
                   <p>{t('sos.notSentBody')}</p>
+                  {notSent.limited && <p>{t('sos.notSentLimited')}</p>}
                   {notSent.state === 'kept' && <p>{t('sos.notSentKept')}</p>}
                   {notSent.state === 'lost' && <p>{t('sos.notSentNoRoom')}</p>}
                   {notSent.state === 'refused' && <p>{t('sos.notSentRefused')} {notSent.message}</p>}
@@ -654,7 +657,7 @@ export const SendSOSPage = () => {
                 className="flex items-center justify-center gap-2 px-3 py-2 rounded border border-[#B42318] text-[#B42318] text-xs font-semibold"
               >
                 <MessageSquare className="w-4 h-4" />
-                Simulated Fallback: Send SOS by SMS
+                {t('sos.smsBySelf')}
               </a>
             </div>
           )}
@@ -710,7 +713,7 @@ export const SendSOSPage = () => {
                 className="text-[11px] font-semibold text-[#B54708] hover:underline inline-flex items-center gap-1"
               >
                 <MessageSquare className="w-3 h-3" />
-                Simulated Fallback: Send SOS by SMS (112)
+                {t('sos.smsBySelf')}
               </a>
             </div>
           </div>

@@ -15,24 +15,27 @@ const freePort = () =>
     });
   });
 
-export async function startApi(supabaseUrl) {
+/** "settings" are extra environment variables, e.g. { ENABLE_DEMO_AUTH: 'true' }. */
+export async function startApi(supabaseUrl, settings = {}) {
   const port = await freePort();
   const baseUrl = `http://127.0.0.1:${port}`;
   // cwd is a temp folder so that server/.env is not read at all
   const child = spawn(process.execPath, [path.join(serverDir, 'src/index.js')], {
     cwd: os.tmpdir(),
     stdio: 'ignore',
-    env: { ...process.env, PORT: String(port), SUPABASE_URL: supabaseUrl },
+    env: { ...process.env, PORT: String(port), SUPABASE_URL: supabaseUrl, ...settings },
   });
   const exited = new Promise((resolve) => child.once('exit', resolve));
 
-  const call = async (method, route, token, body) => {
+  const call = async (method, route, token, body, headers = {}) => {
     const response = await fetch(`${baseUrl}${route}`, {
       method,
-      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-      ...(body ? { body: JSON.stringify(body) } : {}),
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers },
+      ...(body ? { body: typeof body === 'string' ? body : JSON.stringify(body) } : {}),
     });
-    return { status: response.status, body: await response.json() };
+    const text = await response.text();
+    const isJson = response.headers.get('content-type')?.includes('json');
+    return { status: response.status, body: isJson ? JSON.parse(text) : text, headers: response.headers };
   };
   const stop = () => {
     child.kill();

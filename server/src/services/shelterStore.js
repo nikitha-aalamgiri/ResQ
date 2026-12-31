@@ -146,7 +146,7 @@ export function getAllShelters({ lat = null, lng = null, status = null } = {}) {
   }
 
   // Sort by distance if coordinates are present
-  if (lat !== null && lng !== null) {
+  if (list[0]?.distance_km != null) {
     list.sort((a, b) => (a.distance_km || 0) - (b.distance_km || 0));
   }
 
@@ -157,11 +157,8 @@ export function getAllShelters({ lat = null, lng = null, status = null } = {}) {
  * Find the nearest open shelter with spare capacity
  */
 export function getNearestOpenShelter({ lat, lng, minCapacity = 1 }) {
-  if (lat === null || lng === null || isNaN(lat) || isNaN(lng)) {
-    // Default to central Hyderabad
-    lat = 17.3850;
-    lng = 78.4867;
-  }
+  // "Nearest" to an unknown place does not exist
+  if (lat == null || lng == null || isNaN(lat) || isNaN(lng)) return null;
 
   const all = getAllShelters({ lat, lng });
 
@@ -187,14 +184,9 @@ export async function incrementShelterOccupancy(shelterId, peopleCount = 1) {
   const count = Math.max(1, Number(peopleCount) || 1);
 
   // Find in memory
-  let shelter = inMemoryShelters.find(
+  const shelter = inMemoryShelters.find(
     (s) => s.id === shelterId || s.id === `sh-${shelterId}` || s.id.replace('sh-hyd-', 'sh-') === shelterId
   );
-
-  if (!shelter) {
-    // Try matching by first shelter or default
-    shelter = inMemoryShelters[0];
-  }
 
   if (shelter) {
     shelter.occupancy += count;

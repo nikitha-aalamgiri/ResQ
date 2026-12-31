@@ -3,6 +3,7 @@ import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useLang } from '../../context/LangContext';
 import { apiFetch } from '../../lib/api';
+import { isSimulated } from '../../lib/demo';
 import { supabase } from '../../lib/supabase';
 import { onSOSEvent } from '../../lib/broadcast';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, Badge, Button, Toast } from '../../components/ui';
@@ -93,7 +94,8 @@ export const SOSStatusPage = () => {
     try {
       const res = await apiFetch(`/sos/${idToFetch}/sms-logs`);
       if (res.success && Array.isArray(res.data)) {
-        const sentLogs = res.data.filter((l) => l.status === 'sent');
+        // In mock mode the log also says "sent", but no SMS left the server
+        const sentLogs = res.data.filter((l) => l.status === 'sent' && l.provider !== 'mock');
         if (sentLogs.length > 0) {
           setLatestSmsSentAt(sentLogs[0].sent_at || sentLogs[0].created_at);
         } else {
@@ -248,8 +250,7 @@ export const SOSStatusPage = () => {
   const teamPhone = sosData.responder?.phone;
 
   // Opt-in demo simulation per Step 2 requirement
-  const isDemoSim = import.meta.env.VITE_DEMO_SIMULATION === 'true' ||
-    (typeof window !== 'undefined' && localStorage.getItem('resq_demo_simulation') === 'true');
+  const isDemoSim = isSimulated('resq_demo_simulation');
 
   // Coordinates
   const citizenCoords = pinOf(sosData); // null: only a typed address was sent

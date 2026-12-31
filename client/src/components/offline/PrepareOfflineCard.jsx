@@ -54,24 +54,19 @@ export const PrepareOfflineCard = ({ className = '' }) => {
     const finished = new Set();
     setCompletedSteps(finished);
 
-    let userLat = 17.3850;
-    let userLng = 78.4867;
-
     // 1. Capture last known location if permitted
     if (typeof navigator !== 'undefined' && navigator.geolocation) {
       navigator.geolocation.getCurrentPosition(
         async (pos) => {
-          userLat = pos.coords.latitude;
-          userLng = pos.coords.longitude;
           await setLastKnownLocation({
-            lat: userLat,
-            lng: userLng,
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude,
             accuracy: pos.coords.accuracy,
             timestamp: new Date().toISOString(),
           });
         },
         () => {
-          // GPS fallback to Hyderabad center
+          // Not known. The offline data is for the whole city, so it is not needed.
         },
         { timeout: 4000 }
       );
@@ -79,8 +74,6 @@ export const PrepareOfflineCard = ({ className = '' }) => {
 
     try {
       const result = await syncAll({
-        lat: userLat,
-        lng: userLng,
         fetcher: authFetch,
         onProgress: (cat, stepStatus) => {
           setActiveStep(cat);

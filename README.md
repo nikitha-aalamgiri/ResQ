@@ -39,7 +39,7 @@ ResQ/
 │   ├── schema.sql              # DDL schema: enums, sequence, tables, updated_at triggers, Realtime
 │   ├── README.md               # Setup guide: exact run order and access rules
 │   ├── rls.sql                 # Row Level Security policies and grants (Citizen, Responder, Admin)
-│   ├── migrations/             # New project: only 005. Existing project: 006 (see supabase/README.md)
+│   ├── migrations/             # New project: only 005. Existing project: 006, then 007 (see supabase/README.md)
 │   └── seed.sql                # Hyderabad demo data (1 Admin, 3 Responders, 3 Citizens, 6 Zones, etc.)
 │
 ├── data/
@@ -82,13 +82,17 @@ ResQ/
    - `VITE_SUPABASE_ANON_KEY`: Supabase Public Anonymous Key
    - `SUPABASE_SERVICE_ROLE_KEY`: Supabase Service Role Key (kept strictly on server)
 
+### Demo logins
+
+Demo logins and demo tools are **off by default**. For a local demo, set `ENABLE_DEMO_AUTH=true` in `server/.env` and `VITE_ENABLE_DEMO_AUTH=true` in `client/.env` (for Docker: in the `.env` in the repo root, then rebuild the client). Never switch them on for a public site: one of the demo tokens is an admin, and the tokens are in this public repository.
+
 ---
 
 ## 4. Database Setup (Supabase)
 
-Run these files in this order in the Supabase SQL Editor. See [`supabase/README.md`](supabase/README.md) for details, including why `003`, `004` and `006` are skipped.
+Run these files in this order in the Supabase SQL Editor. See [`supabase/README.md`](supabase/README.md) for details, including why `003`, `004`, `006` and `007` are skipped.
 
-**Already have a database?** Run only `supabase/migrations/006_sos_source_of_truth.sql`, before anything else.
+**Already have a database?** Run only the migrations it does not have yet, in order: `supabase/migrations/006_sos_source_of_truth.sql`, then `supabase/migrations/007_location_source.sql`. Do this before starting the new server code.
 
 1. **Run Table Schemas & Sequences**:
    Execute the contents of `supabase/schema.sql`.
@@ -190,7 +194,7 @@ These APIs are active on `http://localhost` and `http://127.0.0.1` by default. H
    Accept the self-signed certificate notice on your mobile browser.
 
 3. **Built-In Graceful Fallback**:
-   If accessed over an insecure HTTP connection or if hardware permissions are denied, ResQ automatically presents an in-app fallback (`<input type="file" accept="image/*" capture="environment">`) for photo capture and provides Hyderabad sector fallback coordinates (`17.3750, 78.4867`) with interactive draggable map pins so field triage testing is never blocked.
+   If accessed over an insecure HTTP connection or if hardware permissions are denied, ResQ automatically presents an in-app fallback (`<input type="file" accept="image/*" capture="environment">`) for photo capture. Without GPS the app says that your location is not known and never uses a default place: you can put the pin on the map yourself, or type an address.
 
 ---
 

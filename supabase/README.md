@@ -12,6 +12,15 @@ If your project was set up before migration 006, open the **SQL Editor**, paste 
 - If `schema.sql` stops with `OLD_DATABASE`, you ran it before 006. Nothing was changed. Run 006 first.
 - **Update the server at the same time.** Older server code cannot save an SOS after 006, and the new code cannot save one before it.
 
+## Existing project: then run migration 007
+
+`migrations/007_location_source.sql` saves how the location of an SOS was found: `gps`, `pin` (placed by hand), `words` (only a typed address) or `unknown` (every older SOS). Run the whole file once, **before** the new server code goes live.
+
+- The older server code keeps working after 007. The new server code cannot save an SOS before it.
+- It is all or nothing, like 006, and running it twice changes nothing.
+- If it stops with `MIGRATION_007_STOPPED`, run 006 first.
+- After 007, do not run 006 again. It would bring back the old `create_sos`, so it now stops with `MIGRATION_006_NOT_NEEDED` and changes nothing.
+
 ## New project: run order
 
 Open **SQL Editor** in Supabase. Paste and run one whole file at a time, in this order:
@@ -27,12 +36,13 @@ Run steps 1 to 3 in one sitting, before anyone uses the project. Never skip step
 
 All four are safe to run again. If you re-run `schema.sql`, run `rls.sql` after it. A second `seed.sql` keeps the demo SOS as they are now.
 
-## Why 003, 004 and 006 are skipped on a new project
+## Why 003, 004, 006 and 007 are skipped on a new project
 
 - **`003_sms_support.sql`**: its contents are already in `schema.sql` and `rls.sql`. Running it now **fails**, because it adds `sms_logs` to realtime a second time.
 - **`004_status_guard.sql`**: its contents are also already in those two files. Running it changes nothing.
 
-- **`006_sos_source_of_truth.sql`**: its contents are already in those two files. Running it changes nothing.
+- **`006_sos_source_of_truth.sql`**: its contents are already in those two files. Running it stops with a message and changes nothing.
+- **`007_location_source.sql`**: its contents are already in `schema.sql`. Running it changes nothing.
 
 They stay in the folder as history, and the server tests read them.
 

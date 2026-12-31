@@ -3,7 +3,9 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { apiFetch } from '../../lib/api';
 import { SOSLoadError } from '../../components/common/SOSLoadError';
-import { NoPinNote } from '../../components/common/SOSLocation';
+import { useMyLocation } from '../../lib/useMyLocation';
+import { distanceKm, pinOf } from '../../lib/location';
+import { LocationSource } from '../../components/common/SOSLocation';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, Badge, Button, Input, Toast } from '../../components/ui';
 import {
   Search,
@@ -27,6 +29,9 @@ import {
 export const ResponderTriagePage = () => {
   const { user, profile } = useAuth();
   const navigate = useNavigate();
+
+  const me = useMyLocation('now');
+  const away = (sos) => distanceKm(me.position, pinOf(sos));
 
   const [incidents, setIncidents] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -294,14 +299,14 @@ export const ResponderTriagePage = () => {
                         <span className="truncate max-w-sm">{inc.address}</span>
                         {inc.landmark && <span className="text-navy-ink font-medium">({inc.landmark})</span>}
                       </p>
-                      <NoPinNote sos={inc} />
+                      <LocationSource sos={inc} />
                     </div>
                   </div>
 
                   {/* Right: Telemetry & View Action */}
                   <div className="flex sm:flex-col items-center sm:items-end justify-between sm:justify-center gap-2 shrink-0 border-t sm:border-t-0 pt-2 sm:pt-0 border-app-border">
                     <div className="text-right text-[11px] font-mono text-muted-text">
-                      {inc.distance_km ? <p className="text-navy-ink font-bold">~{inc.distance_km} km away</p> : null}
+                      {away(inc) !== null && <p className="text-navy-ink font-bold">~{away(inc)} km away</p>}
                       <p className="text-[10px] text-muted-text flex items-center sm:justify-end gap-1">
                         <Clock className="w-3 h-3" />
                         {new Date(inc.created_at).toLocaleTimeString()}

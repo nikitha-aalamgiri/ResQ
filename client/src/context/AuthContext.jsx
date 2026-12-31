@@ -9,64 +9,11 @@ import {
   saveVerifiedProfile,
   clearVerifiedProfile,
 } from '../lib/session';
+import { DEMO_USERS, clearDemoLogin, demoAccountFor, readDemoLogin, saveDemoLogin } from '../lib/demo';
 
 const AuthContext = createContext(null);
 
-// Pre-configured Demo Accounts matching seed.sql
-export const DEMO_USERS = {
-  citizen: {
-    id: '00000000-0000-0000-0000-000000000005',
-    email: 'arif.hyd@example.com',
-    full_name: 'Mohammed Arif',
-    phone: '+91-9849033331',
-    role: 'citizen',
-    agency_name: null,
-    token: 'demo-token-citizen',
-  },
-  responder: {
-    id: '00000000-0000-0000-0000-000000000002',
-    email: 'vikram.ndrf@resq.gov.in',
-    full_name: 'Inspector K. Vikram',
-    phone: '+91-9849022221',
-    role: 'responder',
-    agency_name: '10th Battalion NDRF (Inflatable Boat Rescue)',
-    token: 'demo-token-responder',
-  },
-  admin: {
-    id: '00000000-0000-0000-0000-000000000001',
-    email: 'admin@resq.gov.in',
-    full_name: 'Suresh Reddy',
-    phone: '+91-9849011111',
-    role: 'admin',
-    agency_name: 'Telangana State Disaster Management Authority (TSDMA)',
-    token: 'demo-token-admin',
-  }
-};
-
-const DEMO_TOKENS = [...Object.values(DEMO_USERS).map((d) => d.token), 'demo-token-citizen-custom'];
-
 const fetchProfile = (token) => fetchMe({ url: `${API_BASE_URL}/me`, token });
-
-/** The demo profile if a demo login is active. Also removes old fake local accounts. */
-function readDemoProfile() {
-  const token = localStorage.getItem('floodwatch_auth_token');
-  if (!token) return null;
-  if (DEMO_TOKENS.includes(token)) {
-    try {
-      const profile = JSON.parse(localStorage.getItem('floodwatch_auth_profile'));
-      if (profile?.role) return profile;
-    } catch {
-      // Broken entry: remove it below
-    }
-  }
-  clearDemoLogin();
-  return null;
-}
-
-function clearDemoLogin() {
-  localStorage.removeItem('floodwatch_auth_token');
-  localStorage.removeItem('floodwatch_auth_profile');
-}
 
 const supabaseStorageKeys = () => Object.keys(localStorage).filter((key) => /^sb-.+-auth-token$/.test(key));
 
@@ -111,7 +58,7 @@ export const AuthProvider = ({ children }) => {
 
   /** Checks the saved Supabase login with the server. */
   const verify = useCallback(async () => {
-    if (busyRef.current || readDemoProfile()) return;
+    if (busyRef.current || readDemoLogin()) return;
     const change = changeRef.current;
     const result = await checkSession({
       getSession: () => supabase.auth.getSession(),
@@ -133,9 +80,9 @@ export const AuthProvider = ({ children }) => {
 
   // Initialize session on mount
   useEffect(() => {
-    const demo = readDemoProfile();
+    const demo = readDemoLogin(); // also removes an old demo login when demo is off
     if (demo) {
-      show(demo);
+      show(demo.profile);
       setLoading(false);
     } else {
       // Open straight away with the last confirmed profile, then check it
@@ -149,7 +96,7 @@ export const AuthProvider = ({ children }) => {
 
     // Keep this callback quick: the work is deferred with setTimeout
     const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
-      if (busyRef.current || localStorage.getItem('floodwatch_auth_token')) return;
+      if (busyRef.current || readDemoLogin()) return;
       if (event === 'SIGNED_OUT') {
         changeRef.current += 1;
         clearVerifiedProfile();
@@ -178,8 +125,7 @@ export const AuthProvider = ({ children }) => {
 
   const startDemo = (demo) => {
     changeRef.current += 1;
-    localStorage.setItem('floodwatch_auth_token', demo.token);
-    localStorage.setItem('floodwatch_auth_profile', JSON.stringify(demo));
+    saveDemoLogin(demo);
     clearVerifiedProfile();
     setNeedsCheck(false);
     show(demo);
@@ -218,8 +164,8 @@ export const AuthProvider = ({ children }) => {
       const wrongPortal = (actual) =>
         new Error(`Access Denied: Your account role is '${actual}', which cannot log into the ${portalRole} portal.`);
 
-      // Check if it's one of the seed demo accounts
-      const demo = Object.values(DEMO_USERS).find((d) => d.email.toLowerCase() === cleanEmail);
+      // Only when demo is on. Otherwise a demo email needs its real password like any other.
+      const demo = demoAccountFor(cleanEmail);
       if (demo) {
         if (portalRole && demo.role !== portalRole) throw wrongPortal(demo.role);
         startDemo(demo);
@@ -255,7 +201,7 @@ export const AuthProvider = ({ children }) => {
       const cleanEmail = email.trim().toLowerCase();
 
       // Check if trying to register an existing demo account
-      if (Object.values(DEMO_USERS).some((d) => d.email.toLowerCase() === cleanEmail)) {
+      if (demoAccountFor(cleanEmail)) {
         throw new Error('An account with this email address already exists. Please log in.');
       }
 
@@ -301,7 +247,7 @@ export const AuthProvider = ({ children }) => {
    * Helper: Instant login as seed demo role
    */
   const loginAsDemo = (demoRole) => {
-    const demo = DEMO_USERS[demoRole];
+    const demo = demoAccountFor(DEMO_USERS[demoRole]?.email ?? '');
     if (demo) startDemo(demo);
   };
 
@@ -311,8 +257,9 @@ export const AuthProvider = ({ children }) => {
   const updateProfile = (newProfileData) => {
     setProfile((prev) => {
       const updated = { ...prev, ...newProfileData };
-      if (localStorage.getItem('floodwatch_auth_token')) {
-        localStorage.setItem('floodwatch_auth_profile', JSON.stringify(updated));
+      const demo = readDemoLogin();
+      if (demo) {
+        saveDemoLogin({ ...updated, token: demo.token });
       } else {
         saveVerifiedProfile(updated);
       }

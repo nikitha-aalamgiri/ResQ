@@ -1,5 +1,5 @@
 /**
- * LIVE SOS test against the real Supabase project in server/.env. Needs migration 006.
+ * LIVE SOS test against the real Supabase project in server/.env. Needs migrations 006 and 007.
  * Run on purpose with `npm run test:live`. It is not part of `npm test`.
  *
  * It writes down the exact ID of everything BEFORE or as soon as it is created, in memory
@@ -20,6 +20,8 @@ import { startApi } from '../helpers/apiServer.js';
 const serverDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 dotenv.config({ path: path.join(serverDir, '.env'), quiet: true });
 process.env.SMS_PROVIDER = 'mock'; // never send a real SMS from a test
+process.env.SOS_LIMIT = '50'; // one test citizen sends more SOS than a person may
+process.env.ENABLE_DEMO_AUTH = 'false';
 
 const { SUPABASE_URL: url, SUPABASE_ANON_KEY: anonKey, SUPABASE_SERVICE_ROLE_KEY: serviceKey } = process.env;
 if (!url || !anonKey || !serviceKey || /127\.0\.0\.1|localhost|your-project-id/.test(url)) {
@@ -168,8 +170,8 @@ describe('SOS against the live Supabase project', () => {
   let responders;
 
   before(async () => {
-    const ready = await admin.from('sos_requests').select('client_request_id').limit(1);
-    assert.ifError(ready.error && new Error(`Run migration 006 first. ${ready.error.message}`));
+    const ready = await admin.from('sos_requests').select('client_request_id, location_source').limit(1);
+    assert.ifError(ready.error && new Error(`Run migrations 006 and 007 first. ${ready.error.message}`));
 
     api = await startApi(url);
     citizen = await logIn(await makeAccount('citizen'));
@@ -253,10 +255,11 @@ describe('SOS against the live Supabase project', () => {
     const { status, body } = await sendSOS(citizen, sosBody({ latitude: null, longitude: null }));
     assert.equal(status, 201);
     assert.deepEqual([body.sos.latitude, body.sos.longitude], [null, null]);
-    const { data, error } = await admin.from('sos_requests').select('latitude, address').eq('id', body.sos.id).single();
+    const { data, error } = await admin.from('sos_requests').select('latitude, address, location_source').eq('id', body.sos.id).single();
     assert.ifError(error);
     assert.equal(String(data.latitude), 'NaN');
     assert.equal(data.address, 'LIVE TEST - IGNORE');
+    assert.equal(data.location_source, 'words');
   });
 
   it('a photo is really stored', async () => {

@@ -30,15 +30,18 @@ import {
   Check
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
+import { isSimulated } from '../../lib/demo';
+import { MyLocationNote } from '../../components/common/MyLocation';
+import { useMyLocation } from '../../lib/useMyLocation';
 import { SHELTERS } from '../../data/mockData';
 import { getLastRoute, saveLastRoute } from '../../lib/offlineStore';
 import { useLang } from '../../context/LangContext';
 
-// Preset locations in Hyderabad for quick drill simulation
+// Example starts. They are never the person's own location, and the page says so.
 const PRESET_ORIGINS = [
   {
     id: 'musi-chaderghat',
-    name: 'Musi River Basin - Chaderghat (Current GPS)',
+    name: 'Musi River Basin - Chaderghat',
     lat: 17.3750,
     lng: 78.4830,
     risk: 'critical'
@@ -69,20 +72,24 @@ const PRESET_ORIGINS = [
 export function SafeRoutePage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { t, formatDistance, formatDuration } = useLang();
+  const { t, formatDistance, formatDuration, formatTime } = useLang();
 
   // Selected Origin & Destination
-  const defaultOrigin = PRESET_ORIGINS[0];
-  const [origin, setOrigin] = useState(defaultOrigin);
+  const me = useMyLocation('now');
+  const [exampleId, setExampleId] = useState(''); // '' = the person's own GPS position
+  const example = PRESET_ORIGINS.find((p) => p.id === exampleId);
+  const [startLat, startLng] = example ? [example.lat, example.lng] : me.position || [];
+  const startName = example ? t('location.exampleStart', { place: example.name }) : t('location.myGps');
   const [selectedShelterId, setSelectedShelterId] = useState(
-    searchParams.get('shelter') || 'sh-03' // Default to Saroornagar (triggers Moosarambagh detour demo)
+    // The server says sh-hyd-01 for the shelter that is sh-01 in this list
+    searchParams.get('shelter')?.replace('sh-hyd-', 'sh-') || 'sh-03' // Default to Saroornagar (triggers Moosarambagh detour demo)
   );
 
   // Routing Mode: 'safest' vs 'shortest'
   const [mode, setMode] = useState('safest');
-  const [loading, setLoading] = useState(true);
   const [routeData, setRouteData] = useState(null);
-  const [error, setError] = useState(null);
+  const [savedInfo, setSavedInfo] = useState(null); // set when an older, saved route is shown
+  const [failed, setFailed] = useState(false);
 
   // Turn-by-Turn Navigation active state
   const [navigating, setNavigating] = useState(false);
@@ -91,46 +98,39 @@ export function SafeRoutePage() {
   // Find currently selected shelter object
   const selectedShelter = SHELTERS.find((s) => s.id === selectedShelterId) || SHELTERS[2]; // Fallback to Saroornagar
 
-  // Fetch Route from Server with offline cache fallback
-  const fetchRoute = async () => {
-    setLoading(true);
-    setError(null);
-
-    const isOffline = !navigator.onLine || localStorage.getItem('resq_simulated_offline') === 'true';
-    if (isOffline) {
-      const cached = getLastRoute();
-      if (cached) {
-        setRouteData(cached);
-        setLoading(false);
-        return;
-      }
-    }
-
-    const fromParam = `${origin.lat.toFixed(4)},${origin.lng.toFixed(4)}`;
-    const toParam = `${selectedShelter.lat.toFixed(4)},${selectedShelter.lng.toFixed(4)}`;
-
-    try {
-      const res = await apiFetch(`/route?from=${fromParam}&to=${toParam}&mode=${mode}`);
-      setRouteData(res);
-      if (res && res.route) {
-        saveLastRoute(res);
-      }
-    } catch (err) {
-      console.warn('[SafeRoutePage] Route query error, checking local route cache:', err);
-      const cached = getLastRoute();
-      if (cached) {
-        setRouteData(cached);
-      } else {
-        setError('Could not calculate evacuation route. Using cached safety corridor.');
-      }
-    } finally {
-      setLoading(false);
-    }
-  };
-
+  // The route from the server, or else the last saved one to the same shelter
   useEffect(() => {
-    fetchRoute();
-  }, [origin, selectedShelterId, mode]);
+    let current = true;
+    setRouteData(null);
+    setSavedInfo(null);
+    setFailed(false);
+
+    const showSaved = () => {
+      if (!current) return;
+      const saved = getLastRoute();
+      if (saved?.route && saved.shelterId === selectedShelterId) {
+        setRouteData(saved.route);
+        setSavedInfo(saved);
+      } else {
+        setFailed(startLat !== undefined);
+      }
+    };
+
+    if (!navigator.onLine || isSimulated('resq_simulated_offline')) {
+      showSaved();
+    } else if (startLat !== undefined) {
+      const from = `${startLat.toFixed(4)},${startLng.toFixed(4)}`;
+      const to = `${selectedShelter.lat.toFixed(4)},${selectedShelter.lng.toFixed(4)}`;
+      apiFetch(`/route?from=${from}&to=${to}&mode=${mode}`).then((route) => {
+        if (!current) return;
+        setRouteData(route);
+        saveLastRoute({ route, shelterId: selectedShelterId, startName, savedAt: new Date().toISOString() });
+      }, showSaved);
+    }
+    return () => {
+      current = false;
+    };
+  }, [startLat, startLng, startName, selectedShelterId, selectedShelter.lat, selectedShelter.lng, mode]);
 
   // Turn-by-turn icon helper
   const getStepIcon = (instruction) => {
@@ -192,29 +192,27 @@ export function SafeRoutePage() {
               <div>
                 <label className="block text-[11px] font-semibold text-navy-ink uppercase tracking-wider mb-1 flex items-center justify-between">
                   <span className="flex items-center gap-1.5">
-                    <MapPin className="w-3.5 h-3.5 text-teal-deep" /> From (Your Current Location)
+                    <MapPin className="w-3.5 h-3.5 text-teal-deep" /> From
                   </span>
-                  <span className="text-[10px] text-muted-text font-mono">GPS Verified</span>
                 </label>
                 <select
-                  value={origin.id}
-                  onChange={(e) => {
-                    const found = PRESET_ORIGINS.find((p) => p.id === e.target.value);
-                    if (found) setOrigin(found);
-                  }}
+                  value={exampleId}
+                  onChange={(e) => setExampleId(e.target.value)}
                   className="w-full px-3 py-2 text-xs rounded-md border border-app-border bg-surface text-navy-ink focus:outline-none focus:ring-2 focus:ring-teal-deep"
                 >
+                  <option value="">{t('location.myGps')}</option>
                   {PRESET_ORIGINS.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.name}
+                      {t('location.exampleStart', { place: p.name })}
                     </option>
                   ))}
                 </select>
-                <div className="mt-1 flex items-center justify-between text-[10px] text-muted-text font-mono px-1">
-                  <span>Lat: {origin.lat.toFixed(4)}, Lng: {origin.lng.toFixed(4)}</span>
-                  <span className={origin.risk === 'critical' ? 'text-[#B42318] font-bold' : 'text-[#3B7A57]'}>
-                    {origin.risk.toUpperCase()} RISK SECTOR
-                  </span>
+                <div className="mt-1.5">
+                  {example ? (
+                    <p role="status" className="text-xs font-semibold text-[#B54708]">{t('location.startIsExample')}</p>
+                  ) : (
+                    <MyLocationNote me={me} note={t('location.noRoute')} />
+                  )}
                 </div>
               </div>
 
@@ -224,7 +222,6 @@ export function SafeRoutePage() {
                   <span className="flex items-center gap-1.5">
                     <Building2 className="w-3.5 h-3.5 text-[#3B7A57]" /> To (Selected Shelter)
                   </span>
-                  <span className="text-[10px] text-[#3B7A57] font-semibold">Verified Safe</span>
                 </label>
                 <select
                   value={selectedShelterId}
@@ -297,8 +294,19 @@ export function SafeRoutePage() {
             </CardContent>
           </Card>
 
-          {/* 2. "Recommended Route" Card */}
-          <Card className={`border ${isSafe ? 'border-[#C3E4D1]' : 'border-[#FADCC3]'} overflow-hidden shadow-sm`}>
+          {savedInfo && (
+            <p role="status" className="p-3 rounded-md border border-[#B54708] bg-[#FEF6EE] text-xs font-semibold text-[#7A2E0E]">
+              {t('location.savedRoute', { time: new Date(savedInfo.savedAt).toLocaleDateString() + ' ' + formatTime(savedInfo.savedAt), place: savedInfo.startName })}
+            </p>
+          )}
+          {failed && (
+            <p role="alert" className="p-3 rounded-md border border-[#F8D2D0] bg-[#FDF2F2] text-xs font-semibold text-[#B42318]">
+              {t('location.routeFailed')}
+            </p>
+          )}
+
+          {/* 2. "Recommended Route" Card, only when there is a route */}
+          {routeData && <Card className={`border ${isSafe ? 'border-[#C3E4D1]' : 'border-[#FADCC3]'} overflow-hidden shadow-sm`}>
             <CardHeader className={`py-3 ${isSafe ? 'bg-[#EDF6F1]' : 'bg-[#FEF6EE]'} border-b ${isSafe ? 'border-[#C3E4D1]' : 'border-[#FADCC3]'}`}>
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
@@ -323,7 +331,7 @@ export function SafeRoutePage() {
                   <div>
                     <span className="text-[10px] text-muted-text uppercase tracking-wider block">{t('common.distance')}</span>
                     <span className="font-mono text-base font-bold text-navy-ink">
-                      {formatDistance(routeData ? (routeData.distance_km || routeData.distance) : 4.1)}
+                      {formatDistance(routeData.distance_km || routeData.distance)}
                     </span>
                   </div>
                 </div>
@@ -335,7 +343,7 @@ export function SafeRoutePage() {
                   <div>
                     <span className="text-[10px] text-muted-text uppercase tracking-wider block">{t('common.time')}</span>
                     <span className="font-mono text-base font-bold text-navy-ink">
-                      {formatDuration(routeData ? (routeData.duration_min || routeData.eta) : 18)}
+                      {formatDuration(routeData.duration_min || routeData.eta)}
                     </span>
                   </div>
                 </div>
@@ -425,7 +433,7 @@ export function SafeRoutePage() {
                 </p>
               </div>
             </CardContent>
-          </Card>
+          </Card>}
 
           {/* 3. Turn-by-Turn Navigation Steps Panel (Triggered by Start Navigation) */}
           {navigating && routeData?.steps && (
@@ -497,12 +505,13 @@ export function SafeRoutePage() {
           <div className="relative rounded-lg overflow-hidden border border-app-border bg-surface shadow-sm">
             <FloodMap
               height="580px"
-              center={[origin.lat, origin.lng]}
+              center={startLat === undefined ? [selectedShelter.lat, selectedShelter.lng] : [startLat, startLng]}
               zoom={13}
               route={routeData?.geometry?.coordinates || []}
               routeColor="#4F46E5"
               unsafeRoute={routeData?.originalPath || null}
-              userLocation={[origin.lat, origin.lng]}
+              userLocation={startLat === undefined ? null : [startLat, startLng]}
+              userLocationLabel={startName}
               destination={[selectedShelter.lat, selectedShelter.lng]}
               destinationLabel={selectedShelter.name}
               layers={{

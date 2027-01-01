@@ -30,6 +30,7 @@ import {
   userLocationIcon
 } from './mapIcons';
 import { Badge, Button } from '../ui';
+import { LocationSource } from '../common/SOSLocation';
 import { Phone, Users, AlertTriangle, ExternalLink, ArrowRight, Shield } from 'lucide-react';
 
 /**
@@ -114,6 +115,7 @@ export const FloodMap = forwardRef(({
   center = HYDERABAD_CENTER,
   zoom = 12,
   userLocation = null,
+  userLocationLabel = 'Your Current Location',
   onSelect = null,
   sosList = [], // Real SOS from the server. Only responder and admin pages pass it.
   className = '',
@@ -449,6 +451,7 @@ export const FloodMap = forwardRef(({
                       {incident.emergency_type}
                     </h4>
                     <p className="text-[11px] text-muted-text mt-0.5">{incident.address}</p>
+                    <LocationSource sos={incident} />
                   </div>
 
                   <div className="p-2 rounded bg-app-bg border border-app-border text-[11px] space-y-1">
@@ -574,7 +577,7 @@ export const FloodMap = forwardRef(({
             <Marker position={userPos} icon={userLocationIcon}>
               <Popup className="floodwatch-popup">
                 <div className="p-1 text-xs">
-                  <p className="font-bold text-navy-ink">Your Current Location</p>
+                  <p className="font-bold text-navy-ink">{userLocationLabel}</p>
                   <p className="text-[10px] text-muted-text font-mono mt-0.5">
                     Lat: {userPos[0].toFixed(4)}, Lng: {userPos[1].toFixed(4)}
                   </p>

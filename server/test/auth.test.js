@@ -146,7 +146,7 @@ describe('Login and roles', () => {
     assert.equal((await sendSos('citizen-token', { phone: '1'.repeat(80) })).status, 201);
   });
 
-  it('keeps the demo logins working', async () => {
-    assert.equal((await call('/api/me', 'demo-token-admin')).body.role, 'admin');
+  it('refuses the demo logins, because nobody switched them on', async () => {
+    assert.equal((await call('/api/me', 'demo-token-admin')).status, 401);
   });
 });

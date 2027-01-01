@@ -34,15 +34,18 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
 import { SOSLoadError } from '../../components/common/SOSLoadError';
-import { NoPinNote } from '../../components/common/SOSLocation';
+import { LocationSource } from '../../components/common/SOSLocation';
+import { MyLocationNote } from '../../components/common/MyLocation';
+import { useMyLocation } from '../../lib/useMyLocation';
 import { pinOf } from '../../lib/location';
 
 export function NavigateIncidentPage() {
   const { id } = useParams();
   const navigate = useNavigate();
 
-  // Responder Location (Base Station Alpha)
-  const responderCoords = [17.3780, 78.5020];
+  // The route starts where this phone really is. Without that there is no route.
+  const me = useMyLocation('now');
+  const [myLat, myLng] = me.position || [];
 
   // Incident State
   const [incident, setIncident] = useState(null);
@@ -55,7 +58,7 @@ export function NavigateIncidentPage() {
 
   // Route State
   const [routeData, setRouteData] = useState(null);
-  const [loadingRoute, setLoadingRoute] = useState(true);
+  const [loadingRoute, setLoadingRoute] = useState(false);
   const [error, setError] = useState(null);
 
   // Turn-by-Turn Navigation active state
@@ -93,14 +96,15 @@ export function NavigateIncidentPage() {
 
   // 2. Fetch Route when Incident or Toggle Changes
   useEffect(() => {
-    if (!pinOf(incident)) return; // no pin, so there is no route to draw
+    setRouteData(null);
+    if (!pinOf(incident) || myLat === undefined) return; // no start or no end, so no route to draw
 
     let isMounted = true;
     async function loadRoute() {
       setLoadingRoute(true);
       setError(null);
 
-      const fromParam = `${responderCoords[0]},${responderCoords[1]}`;
+      const fromParam = `${myLat},${myLng}`;
       const toParam = `${incident.latitude},${incident.longitude}`;
       const modeParam = avoidFloodedAreas ? 'safest' : 'shortest';
 
@@ -124,7 +128,7 @@ export function NavigateIncidentPage() {
     return () => {
       isMounted = false;
     };
-  }, [incident, avoidFloodedAreas]);
+  }, [incident, avoidFloodedAreas, myLat, myLng]);
 
   const isSafe = routeData?.label === 'SAFE';
 
@@ -154,7 +158,7 @@ export function NavigateIncidentPage() {
   if (!pinOf(incident)) {
     return (
       <div className="max-w-xl mx-auto p-6 space-y-4 text-center text-sm text-navy-ink">
-        <NoPinNote sos={incident} />
+        <LocationSource sos={incident} />
         <p className="font-bold">{incident.address}</p>
         {incident.landmark && <p>{incident.landmark}</p>}
         {incident.citizen_phone && (
@@ -234,12 +238,8 @@ export function NavigateIncidentPage() {
                   <span className="text-muted-text font-semibold uppercase text-[10px] tracking-wider flex items-center gap-1.5">
                     <MapPin className="w-3.5 h-3.5 text-teal-deep" /> Your Location
                   </span>
-                  <span className="font-mono text-[10px] text-teal-deep font-semibold">Active Base</span>
                 </div>
-                <p className="font-bold text-navy-ink text-xs mt-1">Field Station Alpha (Amberpet Base)</p>
-                <p className="font-mono text-[10px] text-muted-text mt-0.5">
-                  Lat: {responderCoords[0].toFixed(4)}, Lng: {responderCoords[1].toFixed(4)}
-                </p>
+                <MyLocationNote me={me} note="So there is no route, distance or arrival time." className="mt-1" />
               </div>
 
               {/* Destination with Incident ID and Distance */}
@@ -322,7 +322,7 @@ export function NavigateIncidentPage() {
                     <span>Safe Tactical Corridor Active</span>
                   </div>
                   <p className="text-[#3B7A57]">
-                    Bypasses blocked Moosarambagh Causeway via elevated Amberpet ridge.
+                    This route avoids the blocked roads and flood zones on our map.
                   </p>
                 </div>
               ) : (
@@ -332,7 +332,7 @@ export function NavigateIncidentPage() {
                     <span>Caution: High-Risk Approach Path</span>
                   </div>
                   <p className="text-[#B54708]">
-                    Path directly approaches impassable Moosarambagh Causeway (3.5ft water). High-clearance truck or boat required.
+                    This route may cross a blocked road or a flood zone on our map. A high-clearance truck or boat may be needed.
                   </p>
                 </div>
               )}
@@ -428,12 +428,12 @@ export function NavigateIncidentPage() {
           <div className="relative rounded-lg overflow-hidden border border-app-border bg-surface shadow-sm">
             <FloodMap
               height="600px"
-              center={[17.3760, 78.5080]}
+              center={pinOf(incident)}
               zoom={14}
               route={routeData?.geometry?.coordinates || []}
               routeColor="#4F46E5"
               unsafeRoute={routeData?.originalPath || null}
-              userLocation={responderCoords}
+              userLocation={me.position}
               destination={[incident.latitude, incident.longitude]}
               destinationLabel={`Incident #${id}`}
               layers={{

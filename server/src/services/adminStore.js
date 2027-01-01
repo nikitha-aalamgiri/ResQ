@@ -544,21 +544,24 @@ export function getHazardReports({ status, type } = {}) {
   return list;
 }
 
+/** [lat, lng] when both are real numbers on the map, otherwise null. Never a default place. */
+function pinFrom({ lat, lng }) {
+  const inRange = (value, limit) => typeof value === 'number' && Math.abs(value) <= limit;
+  return inRange(lat, 90) && inRange(lng, 180) ? [lat, lng] : null;
+}
+
 export function createHazardReport(data) {
+  const pin = pinFrom(data);
   const newReport = {
     id: `rep-0${inMemoryHazardReports.length + 1}`,
     title: data.title || 'Reported Road Obstruction',
     road_name: data.road_name || data.title || 'Hazardous Roadway',
     type: data.type || 'blocked_road',
     severity: data.severity || 'high',
-    location: data.location || 'Reported Coordinates',
-    lat: Number(data.lat) || 17.3850,
-    lng: Number(data.lng) || 78.4867,
-    polyline: data.polyline || [
-      [Number(data.lat || 17.3850) - 0.001, Number(data.lng || 78.4867) - 0.001],
-      [Number(data.lat || 17.3850), Number(data.lng || 78.4867)],
-      [Number(data.lat || 17.3850) + 0.001, Number(data.lng || 78.4867) + 0.001],
-    ],
+    location: data.location || 'Place not given',
+    lat: pin?.[0] ?? null,
+    lng: pin?.[1] ?? null,
+    polyline: pin && [-0.001, 0, 0.001].map((step) => [pin[0] + step, pin[1] + step]),
     reported_by: data.reported_by || 'Citizen Reporter',
     description: data.description || 'Waterlogging hazard blocking roadway.',
     photo_url: data.photo_url || null,
@@ -578,6 +581,9 @@ export function verifyHazardReport(id, verifiedBy = 'SEOC Admin') {
   report.status = 'verified';
   report.verified_at = new Date().toISOString();
   report.verified_by = verifiedBy;
+
+  // Without a pin nobody knows which road to block, so no road is blocked.
+  if (!report.polyline) return { report, roadFeature: null };
 
   // Add into routing engine dynamic blocked roads
   const roadFeature = {

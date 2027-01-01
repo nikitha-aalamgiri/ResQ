@@ -12,6 +12,9 @@ import { startApi } from './helpers/apiServer.js';
 
 const PHOTO = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
 
+// This file sends far more SOS than one person may. The limit has its own test (security.test.js).
+const SETTINGS = { SOS_LIMIT: '1000' };
+
 let db;
 let fake;
 let listener;
@@ -52,7 +55,7 @@ before(async () => {
   [r1, r2] = responders;
   fake = createFakeSupabase(db, { users });
   listener = await fake.listen();
-  api = await startApi(listener.url);
+  api = await startApi(listener.url, SETTINGS);
 });
 after(async () => {
   await api?.stop();
@@ -171,6 +174,76 @@ describe('An SOS without a pin on the map', () => {
   it('PostgreSQL reads and writes "no pin" in JSON the way the Supabase API sends it', async () => {
     const { rows } = await db.query(`SELECT to_json(t) AS out FROM json_to_record('{"p":"NaN"}') AS t(p double precision)`);
     assert.deepEqual(rows[0].out, { p: 'NaN' });
+  });
+});
+
+describe('How the location was found', () => {
+  const words = { latitude: null, longitude: null, address: null, landmark: 'Blue gate' };
+  const saved = async (extra) => {
+    const { status, body } = await send(citizen, extra);
+    assert.equal(status, 201, JSON.stringify(extra));
+    assert.equal((await row(body.sos.id)).location_source, body.sos.location_source);
+    return body.sos.location_source;
+  };
+
+  it('is saved as GPS, pin or words', async () => {
+    assert.equal(await saved({ location_source: 'gps' }), 'gps');
+    assert.equal(await saved({ location_source: 'pin' }), 'pin');
+    assert.equal(await saved({ ...words, location_source: 'words' }), 'words');
+  });
+
+  it('says "unknown" for an old app version, and never rejects an SOS over it', async () => {
+    assert.equal(await saved({}), 'unknown');
+    for (const location_source of ['satellite', 7, null, { a: 1 }]) assert.equal(await saved({ location_source }), 'unknown');
+  });
+
+  it('never claims something that cannot be true', async () => {
+    assert.equal(await saved({ ...words, location_source: 'gps' }), 'words', 'GPS without a place');
+    assert.equal(await saved({ location_source: 'words' }), 'unknown', 'words with a pin');
+  });
+
+  it('is shown to responders and admins, also for old SOS', async () => {
+    const id = await newSos({ location_source: 'pin' });
+    for (const who of [r1, admin]) {
+      assert.equal((await call('GET', `/api/sos/${id}`, who.token)).body.data.location_source, 'pin');
+      const list = (await call('GET', '/api/sos', who.token)).body.data;
+      assert.equal(list.find((sos) => sos.id === id).location_source, 'pin');
+      assert.equal(list.find((sos) => sos.id === 'FQ1024').location_source, 'unknown');
+    }
+  });
+});
+
+describe('No false comfort', () => {
+  it('outside the mapped zones it says exactly that, never "safe", and never as the address', async () => {
+    const { body } = await send(citizen, { latitude: 17.6, longitude: 78.9, address: null, landmark: null });
+    assert.equal(body.risk_at_location.zone_name, 'Outside mapped flood zones');
+    assert.equal(body.sos.address, 'Address not given');
+    assert.equal((await row(body.sos.id)).address, 'Address not given');
+    const risk = (await call('GET', '/api/risk?lat=17.6&lng=78.9')).body;
+    assert.equal(risk.risk_level, 'unknown');
+    assert.doesNotMatch(JSON.stringify(risk), /safe zone|sector is safe|normal/i);
+  });
+
+  it('the name of a flood zone is not saved as the address, but typed words are', async () => {
+    assert.equal((await send(citizen, { address: null })).body.sos.address, 'Address not given');
+    const { sos } = (await send(citizen, { address: null, landmark: 'Blue gate' })).body;
+    assert.deepEqual([sos.address, sos.landmark], ['Blue gate', null]);
+  });
+
+  it('old rows and old phones with the wrong text show "Address not given"', async () => {
+    const wrong = 'Safe Zone (Greater Hyderabad Elevated Sector)';
+    assert.equal((await row(await newSos({ address: wrong }))).address, 'Address not given');
+    const id = await newSos();
+    await db.query('UPDATE sos_requests SET address = $2 WHERE id = $1', [id, wrong]);
+    assert.equal((await call('GET', `/api/sos/${id}`, citizen.token)).body.data.address, 'Address not given');
+  });
+
+  it('has no distance when the responder gave no place, and a real one when they did', async () => {
+    const id = await newSos();
+    const distance = async (query) => (await call('GET', `/api/sos${query}`, r1.token)).body.data.find((sos) => sos.id === id).distance_km;
+    assert.equal(await distance(''), null);
+    assert.equal(await distance('?lat=&lng='), null);
+    assert.equal(await distance('?lat=17.375&lng=78.4867'), 0);
   });
 });
 
@@ -418,19 +491,17 @@ describe('Reading', () => {
     const mine = await call('GET', '/api/sos/mine', citizen.token);
     assert.ok(mine.body.data.length > 0);
     assert.ok(mine.body.data.every((sos) => sos.citizen_id === citizen.id));
-    const demo = await call('GET', '/api/sos/mine', 'demo-token-citizen');
-    assert.deepEqual(demo.body.data.map((sos) => sos.id), ['FQ1024']);
   });
 
   it('lists, filters and searches, most urgent first', async () => {
-    const all = (await call('GET', '/api/sos', r1.token)).body.data;
+    const all = (await call('GET', '/api/sos', admin.token)).body.data;
     assert.equal(all.length, await count('sos_requests'));
     const order = all.map((sos) => ['critical', 'high', 'medium', 'low'].indexOf(sos.priority));
     assert.deepEqual(order, [...order].sort((a, b) => a - b));
-    const waiting = (await call('GET', '/api/sos?status=waiting', r1.token)).body.data;
+    const waiting = (await call('GET', '/api/sos?status=waiting', admin.token)).body.data;
     assert.ok(waiting.length > 0 && waiting.every((sos) => sos.status === 'WAITING'));
-    assert.deepEqual((await call('GET', '/api/sos?q=yousufguda', r1.token)).body.data.map((sos) => sos.id), ['FQ1028']);
-    assert.deepEqual((await call('GET', '/api/sos?status=open', r1.token)).body.data, []);
+    assert.deepEqual((await call('GET', '/api/sos?q=yousufguda', admin.token)).body.data.map((sos) => sos.id), ['FQ1028']);
+    assert.deepEqual((await call('GET', '/api/sos?status=open', admin.token)).body.data, []);
   });
 
   it('a failed read is an error, never an empty list', async () => {
@@ -452,7 +523,7 @@ describe('Restart', () => {
     const before = (await call('GET', `/api/sos/${id}`, citizen.token)).body.data;
 
     await api.stop();
-    api = await startApi(listener.url);
+    api = await startApi(listener.url, SETTINGS);
 
     assert.deepEqual((await call('GET', `/api/sos/${id}`, citizen.token)).body.data, before);
     assert.equal(before.timeline.length, 3);

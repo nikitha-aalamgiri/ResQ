@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
-import { useAuth, DEMO_USERS } from '../../context/AuthContext';
+import { useAuth } from '../../context/AuthContext';
+import { DEMO_ENABLED, DEMO_USERS } from '../../lib/demo';
 import { useLang } from '../../context/LangContext';
 import { Card, Button, Badge } from '../../components/ui';
 import { hasUnsentSOS } from '../../lib/sosQueue';
@@ -165,16 +166,18 @@ export const CitizenLogin = () => {
           </form>
 
           {/* Quick Demo Autofill */}
-          <div className="mt-5 pt-4 border-t border-app-border">
-            <button
-              type="button"
-              onClick={handleFillDemo}
-              className="w-full flex items-center justify-center gap-1.5 py-1.5 px-3 text-xs font-medium text-teal-deep bg-teal-light border border-[#c4dcde] rounded-md hover:bg-[#d8e9eb] transition-colors"
-            >
-              <UserCheck className="w-3.5 h-3.5" />
-              <span>{t('auth.fillDemoCitizen') || 'Autofill Demo Citizen (Mohammed Arif)'}</span>
-            </button>
-          </div>
+          {DEMO_ENABLED && (
+            <div className="mt-5 pt-4 border-t border-app-border">
+              <button
+                type="button"
+                onClick={handleFillDemo}
+                className="w-full flex items-center justify-center gap-1.5 py-1.5 px-3 text-xs font-medium text-teal-deep bg-teal-light border border-[#c4dcde] rounded-md hover:bg-[#d8e9eb] transition-colors"
+              >
+                <UserCheck className="w-3.5 h-3.5" />
+                <span>{t('auth.fillDemoCitizen') || 'Autofill Demo Citizen (Mohammed Arif)'}</span>
+              </button>
+            </div>
+          )}
 
           {/* Registration Link (Citizens Only) */}
           <div className="mt-4 pt-4 border-t border-app-border text-center">

@@ -1,5 +1,6 @@
 import express from 'express';
 import cors from 'cors';
+import helmet from 'helmet';
 import dotenv from 'dotenv';
 import fs from 'fs';
 import path from 'path';
@@ -7,6 +8,10 @@ import { fileURLToPath } from 'url';
 import { z } from 'zod';
 import { requireAuth } from './middleware/auth.js';
 import { requireRole } from './middleware/role.js';
+import {
+  addressLimit, messageLimit, profileLimit, proxyHops, reportLimit, routeLimit, secondsUntilNextSOS,
+} from './middleware/limits.js';
+import { demoEnabled } from './config/demo.js';
 import { assessRisk } from './services/risk.js';
 import { calculatePriority } from './services/priority.js';
 import { calculateRoute } from './services/routing.js';
@@ -14,6 +19,8 @@ import {
   createSOSRequest,
   getCitizenSOSRequests,
   getSOSById,
+  canSeeSOS,
+  realAddress,
   getAllSOS,
   takeSOS,
   updateSOSStatus,
@@ -70,12 +77,32 @@ const PORT = process.env.PORT || 5000;
 const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
 
 // Middleware
+app.set('trust proxy', proxyHops()); // whose word we take for the visitor's address (see limits.js)
+
+// This server sends only data, never pages, so a browser may load nothing from an answer.
+// The headers for the pages themselves come from Nginx (client/scripts/security-headers.js).
+app.use(helmet({
+  contentSecurityPolicy: { useDefaults: false, directives: { defaultSrc: ["'none'"], frameAncestors: ["'none'"] } },
+  strictTransportSecurity: false, // HTTPS comes with CloudFront. Until then this would lock people out.
+}));
 app.use(cors({
-  origin: [CLIENT_ORIGIN, 'http://localhost:5173', 'http://127.0.0.1:5173'],
+  origin: process.env.NODE_ENV === 'production'
+    ? CLIENT_ORIGIN
+    : [CLIENT_ORIGIN, 'http://localhost:5173', 'http://127.0.0.1:5173'],
   credentials: true,
   exposedHeaders: ['ETag'], // the offline sync reads it, also when the API is on another port
 }));
+app.use('/api', (req, res, next) => (req.path === '/health' ? next() : addressLimit(req, res, next)));
 app.use(express.json({ limit: '15mb' }));
+
+/** Something went wrong here. The details go to our log, and the user gets only the plain message. */
+const failed = (res, err, message, status = 500) => {
+  console.error('[API]', message, '->', err.message);
+  return res.status(status).json({ error: message });
+};
+
+/** Demo tools do not exist (404) unless demo is switched on. */
+const demoOnly = (req, res, next) => (demoEnabled() ? next() : res.status(404).json({ error: 'Not Found' }));
 
 // Helper to safely load mock GeoJSON files
 const getMockDataPath = (fileName) => {
@@ -103,7 +130,7 @@ app.get('/api/mock/flood-zones', (req, res) => {
     const raw = fs.readFileSync(getMockDataPath('flood_zones.geojson'), 'utf-8');
     res.json(JSON.parse(raw));
   } catch (err) {
-    res.status(500).json({ error: 'Failed to read flood_zones mock data', details: err.message });
+    failed(res, err, 'Failed to read flood_zones mock data');
   }
 });
 
@@ -113,7 +140,7 @@ app.get('/api/mock/shelters', (req, res) => {
     const raw = fs.readFileSync(getMockDataPath('shelters.geojson'), 'utf-8');
     res.json(JSON.parse(raw));
   } catch (err) {
-    res.status(500).json({ error: 'Failed to read shelters mock data', details: err.message });
+    failed(res, err, 'Failed to read shelters mock data');
   }
 });
 
@@ -149,7 +176,7 @@ app.get('/api/shelters', (req, res) => {
       data: shelters,
     });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to fetch shelters', details: err.message });
+    return failed(res, err, 'Failed to fetch shelters');
   }
 });
 
@@ -184,15 +211,17 @@ app.get('/api/shelters/nearest', (req, res) => {
       data: nearest,
     });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to find nearest shelter', details: err.message });
+    return failed(res, err, 'Failed to find nearest shelter');
   }
 });
 
 // 3d. Step 7: Increment Shelter Occupancy
-app.patch('/api/shelters/:id/occupancy', async (req, res) => {
+app.patch('/api/shelters/:id/occupancy', requireAuth, requireRole('responder', 'admin'), async (req, res) => {
   try {
-    const { increment, people_count } = req.body;
-    const count = increment !== undefined ? increment : people_count || 1;
+    const count = Number(req.body.increment ?? req.body.people_count ?? 1);
+    if (!Number.isInteger(count) || count < 1 || count > 1000) {
+      return res.status(400).json({ error: 'The number of people must be a whole number from 1 to 1000' });
+    }
     const result = await incrementShelterOccupancy(req.params.id, count);
 
     if (!result.success) {
@@ -201,7 +230,7 @@ app.patch('/api/shelters/:id/occupancy', async (req, res) => {
 
     return res.json(result);
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to update shelter occupancy', details: err.message });
+    return failed(res, err, 'Failed to update shelter occupancy');
   }
 });
 
@@ -211,7 +240,7 @@ app.get('/api/mock/blocked-roads', (req, res) => {
     const raw = fs.readFileSync(getMockDataPath('blocked_roads.geojson'), 'utf-8');
     res.json(JSON.parse(raw));
   } catch (err) {
-    res.status(500).json({ error: 'Failed to read blocked_roads mock data', details: err.message });
+    failed(res, err, 'Failed to read blocked_roads mock data');
   }
 });
 
@@ -240,7 +269,7 @@ app.get('/api/mock/overview', (req, res) => {
       critical_roads: blockedRoads.features.map(f => f.properties.road_name),
     });
   } catch (err) {
-    res.status(500).json({ error: 'Failed to build mock overview', details: err.message });
+    failed(res, err, 'Failed to build mock overview');
   }
 });
 
@@ -267,8 +296,7 @@ app.get('/api/offline/bundle', requireAuth, async (req, res) => {
 
     return res.json(bundle);
   } catch (err) {
-    console.error('[OfflineBundle] Error generating bundle:', err);
-    return res.status(500).json({ error: 'Failed to generate offline bundle', details: err.message });
+    return failed(res, err, 'Failed to generate offline bundle');
   }
 });
 
@@ -296,7 +324,7 @@ const isMockDatabase = () => {
 };
 
 // 6b. Update Profile Language (Requirement 4: Save choice in profiles.language)
-app.patch('/api/me/language', requireAuth, async (req, res) => {
+app.patch('/api/me/language', requireAuth, profileLimit, async (req, res) => {
   try {
     const { language } = req.body;
     if (language && ['en', 'te', 'hi'].includes(language)) {
@@ -311,12 +339,12 @@ app.patch('/api/me/language', requireAuth, async (req, res) => {
     }
     return res.status(400).json({ error: 'Valid language (en, te, hi) required' });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to update profile language' });
+    return failed(res, err, 'Failed to update profile language');
   }
 });
 
 // 6c. Update Citizen Profile (Phone & SMS notifications preferences)
-app.patch('/api/me/profile', requireAuth, async (req, res) => {
+app.patch('/api/me/profile', requireAuth, profileLimit, async (req, res) => {
   try {
     const { phone, sms_enabled } = req.body;
     const updates = {};
@@ -369,7 +397,7 @@ app.patch('/api/me/profile', requireAuth, async (req, res) => {
       }
     });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to update profile', details: err.message });
+    return failed(res, err, 'Failed to update profile');
   }
 });
 
@@ -409,12 +437,13 @@ app.get('/api/risk', (req, res) => {
     const assessment = assessRisk(lat, lng);
     return res.json(assessment);
   } catch (err) {
-    return res.status(400).json({ error: err.message });
+    return failed(res, err, 'The location is not valid', 400);
   }
 });
 
 // 9b. Step 6: Flood-Safe Routing Engine
-app.get('/api/route', async (req, res) => {
+// Login needed: every route is worked out by a free public server that we must not flood
+app.get('/api/route', requireAuth, routeLimit, async (req, res) => {
   const { from, to, mode } = req.query;
   if (!from || !to) {
     return res.status(400).json({
@@ -426,10 +455,7 @@ app.get('/api/route', async (req, res) => {
     const route = await calculateRoute(from, to, mode || 'safest');
     return res.json(route);
   } catch (err) {
-    return res.status(400).json({
-      error: 'Failed to calculate route',
-      details: err.message,
-    });
+    return failed(res, err, 'Could not work out a route between these two points', 400);
   }
 });
 
@@ -456,6 +482,8 @@ const sosSchema = z.object({
   // Left out when the person could not give a pin, only an address or landmark
   latitude: coordinate(90),
   longitude: coordinate(180),
+  // How the phone found the place. A strange value must never get an SOS rejected.
+  location_source: z.enum(['gps', 'pin', 'words']).optional().nullable().catch(undefined),
   address: z.string().optional().nullable(),
   landmark: z.string().optional().nullable(),
   special_needs: z.string().optional().nullable(),
@@ -491,16 +519,27 @@ app.post('/api/sos', requireAuth, async (req, res) => {
       anyone_injured,
       latitude,
       longitude,
-      address,
+      location_source,
       landmark,
       special_needs,
       photo,
       phone
     } = parseResult.data;
 
+    const wait = secondsUntilNextSOS(req.user.id, client_request_id);
+    if (wait > 0) {
+      // The phone keeps this SOS and sends it again by itself (client/src/lib/sosQueue.js)
+      return res.status(429).set('Retry-After', String(wait)).json({
+        error: 'Too Many Requests',
+        code: 'SOS_LIMIT',
+        message: 'You sent several SOS in a short time, so this one is not sent yet. Your phone will try again. Call 112 now if you are in danger.',
+      });
+    }
+
     // Assess flood risk at coordinates using Turf. Without a pin the risk is not known.
     const riskAssessment = latitude == null ? null : assessRisk(latitude, longitude);
-    const typedPlace = address?.trim() || landmark?.trim() || null;
+    // Only words the person typed. The name of a flood zone is not an address.
+    const typedPlace = realAddress(parseResult.data.address) || landmark?.trim() || null;
 
     // Calculate priority level (Critical, High, Medium, Low)
     const priority = calculatePriority({
@@ -524,8 +563,10 @@ app.post('/api/sos', requireAuth, async (req, res) => {
       special_needs,
       latitude,
       longitude,
-      address: riskAssessment ? address || riskAssessment.zone_name : typedPlace,
-      landmark: !riskAssessment && landmark?.trim() === typedPlace ? null : landmark || null,
+      // Without a pin it can only be words. A pin from an old app version says nothing about itself.
+      location_source: latitude == null ? 'words' : location_source === 'words' ? 'unknown' : location_source || 'unknown',
+      address: typedPlace,
+      landmark: landmark?.trim() === typedPlace ? null : landmark || null,
       photo_data: photo || null,
     });
 
@@ -574,9 +615,10 @@ app.get('/api/sos/mine', requireAuth, async (req, res) => {
 // 12. Fetch Specific SOS Details & Live Timeline
 app.get('/api/sos/:id', requireAuth, async (req, res) => {
   try {
+    // The same answer for "does not exist" and "not yours", so nobody can go looking for IDs
     const sos = await getSOSById(req.params.id);
-    if (!sos) {
-      return res.status(404).json({ error: 'Not Found', message: `SOS record ${req.params.id} not found` });
+    if (!canSeeSOS(sos, req.profile, req.user.id)) {
+      return res.status(404).json({ error: 'Not Found', message: `SOS ${req.params.id} was not found, or it is not yours to open` });
     }
     return res.json({
       success: true,
@@ -591,19 +633,19 @@ app.get('/api/sos/:id', requireAuth, async (req, res) => {
 // Step 5: Responder Triage & Core Demo Loop Endpoints
 // ============================================================================
 
-// 13. Fetch All Incidents for Responders & Admins (Filter by status, priority, search q)
+// 13. Incidents (filter by status, priority, search q). An admin gets all of them, a
+// responder only the waiting ones and their own.
 app.get('/api/sos', requireAuth, requireRole('responder', 'admin'), async (req, res) => {
   try {
     const { status, priority, q, lat, lng } = req.query;
-    const responderLat = lat || req.profile?.current_lat || 17.3850;
-    const responderLng = lng || req.profile?.current_lng || 78.4867;
-
     const list = await getAllSOS({
       status,
       priority,
       q,
-      responderLat,
-      responderLng,
+      // Distances only from a place the responder really gave. Without one they stay unknown.
+      fromLat: lat,
+      fromLng: lng,
+      onlyFor: req.profile.role === 'admin' ? null : req.user.id,
     });
 
     return res.json({
@@ -655,7 +697,7 @@ app.patch('/api/sos/:id/status', requireAuth, requireRole('responder', 'admin'),
       return res.status(400).json({ error: 'Status is required' });
     }
 
-    const callerRole = req.profile?.role || req.user?.role || 'responder';
+    const callerRole = req.profile.role;
     const finalReason = reason || admin_reason || (callerRole === 'admin' ? note : '');
 
     const result = await updateSOSStatus({
@@ -709,13 +751,8 @@ app.patch('/api/sos/:id/status', requireAuth, requireRole('responder', 'admin'),
 app.get('/api/sos/:id/sms-logs', requireAuth, async (req, res) => {
   try {
     const sos = await getSOSById(req.params.id);
-    if (!sos) {
+    if (!canSeeSOS(sos, req.profile, req.user.id)) {
       return res.status(404).json({ error: 'SOS record not found' });
-    }
-
-    // Role check: citizens can only view their own SOS logs; responders/admins can view any
-    if (req.profile?.role === 'citizen' && sos.citizen_id && sos.citizen_id !== req.user.id) {
-      return res.status(403).json({ error: 'Unauthorized to view SMS logs for this SOS request' });
     }
 
     const logs = await getSmsLogsBySosId(req.params.id);
@@ -726,12 +763,12 @@ app.get('/api/sos/:id/sms-logs', requireAuth, async (req, res) => {
       data: logs,
     });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to retrieve SMS logs', details: err.message });
+    return failed(res, err, 'Failed to retrieve SMS logs');
   }
 });
 
 // 15c. Dev-only Outbound SMS Previews (mock mode, non-production, admin only)
-app.get('/api/dev/sms-preview/:sosId', requireAuth, requireRole('admin'), (req, res) => {
+app.get('/api/dev/sms-preview/:sosId', demoOnly, requireAuth, requireRole('admin'), (req, res) => {
   if (process.env.NODE_ENV === 'production') {
     return res.status(403).json({ error: 'Dev preview is disabled in production environment' });
   }
@@ -746,7 +783,7 @@ app.get('/api/dev/sms-preview/:sosId', requireAuth, requireRole('admin'), (req, 
 
 // 15d. Demo Simulation Endpoints (Only moves simulated telemetry; NEVER modifies existing status)
 // SOS requests are real database rows now, so the demo screen must never wipe them.
-app.post('/api/demo/reset', requireAuth, requireRole('admin'), (req, res) => {
+app.post('/api/demo/reset', demoOnly, requireAuth, requireRole('admin'), (req, res) => {
   return res.status(410).json({
     error: 'Gone',
     code: 'SOS_NOT_RESETTABLE',
@@ -754,7 +791,7 @@ app.post('/api/demo/reset', requireAuth, requireRole('admin'), (req, res) => {
   });
 });
 
-app.post('/api/demo/advance-responder', requireAuth, requireRole('responder', 'admin'), (req, res) => {
+app.post('/api/demo/advance-responder', demoOnly, requireAuth, requireRole('responder', 'admin'), (req, res) => {
   const { incidentId, coords } = req.body;
   // Visual movement only: strictly NEVER touches status or appends status logs
   return res.json({
@@ -767,7 +804,7 @@ app.post('/api/demo/advance-responder', requireAuth, requireRole('responder', 'a
 
 let simulatedFloodLevel = 'high';
 
-app.post('/api/demo/flood-level', requireAuth, requireRole('admin'), (req, res) => {
+app.post('/api/demo/flood-level', demoOnly, requireAuth, requireRole('admin'), (req, res) => {
   const { level } = req.body;
   if (level) {
     simulatedFloodLevel = level;
@@ -835,17 +872,17 @@ app.post('/api/sos/bulk', requireAuth, requireRole('admin'), async (req, res) =>
 });
 
 // 16. Support Requests (Requirement 1 & 6)
-app.get('/api/support-requests', requireAuth, (req, res) => {
+app.get('/api/support-requests', requireAuth, requireRole('responder', 'admin'), (req, res) => {
   try {
     const { status, priority } = req.query;
     const list = getSupportRequests({ status, priority });
     return res.json({ success: true, count: list.length, data: list });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to fetch support requests' });
+    return failed(res, err, 'Failed to fetch support requests');
   }
 });
 
-app.post('/api/support-requests', requireAuth, requireRole('responder', 'admin'), async (req, res) => {
+app.post('/api/support-requests', requireAuth, requireRole('responder', 'admin'), messageLimit, async (req, res) => {
   try {
     const { sos_id, support_type, urgency, priority, notes, location } = req.body;
     if (!support_type) {
@@ -869,7 +906,7 @@ app.post('/api/support-requests', requireAuth, requireRole('responder', 'admin')
       data: record,
     });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to create support request', details: err.message });
+    return failed(res, err, 'Failed to create support request');
   }
 });
 
@@ -885,7 +922,7 @@ app.patch('/api/support-requests/:id', requireAuth, requireRole('admin'), (req, 
     }
     return res.json({ success: true, data: updated });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to update support request' });
+    return failed(res, err, 'Failed to update support request');
   }
 });
 
@@ -902,7 +939,7 @@ app.patch('/api/responder/availability', requireAuth, requireRole('responder', '
       message: `Availability updated to ${is_available ? 'Online' : 'Offline'}`,
     });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to update availability', details: err.message });
+    return failed(res, err, 'Failed to update availability');
   }
 });
 
@@ -922,7 +959,7 @@ app.get('/api/alerts', (req, res) => {
     });
     return res.json({ success: true, count: list.length, data: list });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to query alerts', details: err.message });
+    return failed(res, err, 'Failed to query alerts');
   }
 });
 
@@ -958,7 +995,7 @@ app.post('/api/alerts', requireAuth, requireRole('admin'), async (req, res) => {
 
     return res.status(201).json(result);
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to publish emergency alert', details: err.message });
+    return failed(res, err, 'Failed to publish emergency alert');
   }
 });
 
@@ -968,17 +1005,17 @@ app.get('/api/notifications', requireAuth, (req, res) => {
     const list = getCitizenNotifications(req.user.id);
     return res.json({ success: true, count: list.length, data: list });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to fetch notifications', details: err.message });
+    return failed(res, err, 'Failed to fetch notifications');
   }
 });
 
 // 21. Mark Notification as Read
 app.patch('/api/notifications/:id/read', requireAuth, (req, res) => {
   try {
-    const success = markNotificationAsRead(req.params.id);
-    return res.json({ success });
+    const success = markNotificationAsRead(req.params.id, req.user.id);
+    return res.status(success ? 200 : 404).json({ success });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to mark notification as read' });
+    return failed(res, err, 'Failed to mark notification as read');
   }
 });
 
@@ -992,7 +1029,7 @@ app.post('/api/shelters', requireAuth, requireRole('admin'), (req, res) => {
     const newShelter = addShelter(req.body);
     return res.status(201).json({ success: true, data: newShelter });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to create shelter' });
+    return failed(res, err, 'Failed to create shelter');
   }
 });
 
@@ -1002,7 +1039,7 @@ app.put('/api/shelters/:id', requireAuth, requireRole('admin'), (req, res) => {
     if (!updated) return res.status(404).json({ error: 'Shelter not found' });
     return res.json({ success: true, data: updated });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to update shelter' });
+    return failed(res, err, 'Failed to update shelter');
   }
 });
 
@@ -1012,18 +1049,18 @@ app.delete('/api/shelters/:id', requireAuth, requireRole('admin'), (req, res) =>
     if (!deleted) return res.status(404).json({ error: 'Shelter not found' });
     return res.json({ success: true, message: 'Shelter deleted successfully' });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to delete shelter' });
+    return failed(res, err, 'Failed to delete shelter');
   }
 });
 
 // 23. Manage Responders (Requirement 5)
-app.get('/api/responders', requireAuth, (req, res) => {
+app.get('/api/responders', requireAuth, requireRole('responder', 'admin'), (req, res) => {
   try {
     const { category, status, q } = req.query;
     const list = getResponders({ category, status, q });
     return res.json({ success: true, count: list.length, data: list });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to fetch responders' });
+    return failed(res, err, 'Failed to fetch responders');
   }
 });
 
@@ -1041,7 +1078,7 @@ app.post('/api/responders', requireAuth, requireRole('admin'), (req, res) => {
     const created = createResponder(req.body);
     return res.status(201).json({ success: true, data: created });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to create responder' });
+    return failed(res, err, 'Failed to create responder');
   }
 });
 
@@ -1051,18 +1088,18 @@ app.patch('/api/responders/:id', requireAuth, requireRole('admin'), (req, res) =
     if (!updated) return res.status(404).json({ error: 'Responder not found' });
     return res.json({ success: true, data: updated });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to update responder' });
+    return failed(res, err, 'Failed to update responder');
   }
 });
 
 // 24. Resource Management (Requirement 6)
-app.get('/api/resources', requireAuth, (req, res) => {
+app.get('/api/resources', requireAuth, requireRole('responder', 'admin'), (req, res) => {
   try {
     const { status, q } = req.query;
     const list = getResources({ status, q });
     return res.json({ success: true, count: list.length, data: list });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to fetch resources' });
+    return failed(res, err, 'Failed to fetch resources');
   }
 });
 
@@ -1071,7 +1108,7 @@ app.post('/api/resources', requireAuth, requireRole('admin'), (req, res) => {
     const created = createResource(req.body);
     return res.status(201).json({ success: true, data: created });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to create resource' });
+    return failed(res, err, 'Failed to create resource');
   }
 });
 
@@ -1081,7 +1118,7 @@ app.patch('/api/resources/:id', requireAuth, requireRole('admin'), (req, res) =>
     if (!updated) return res.status(404).json({ error: 'Resource not found' });
     return res.json({ success: true, data: updated });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to update resource' });
+    return failed(res, err, 'Failed to update resource');
   }
 });
 
@@ -1092,7 +1129,7 @@ app.get('/api/users', requireAuth, requireRole('admin'), (req, res) => {
     const list = getUsers({ role, status, q });
     return res.json({ success: true, count: list.length, data: list });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to fetch users' });
+    return failed(res, err, 'Failed to fetch users');
   }
 });
 
@@ -1104,22 +1141,22 @@ app.patch('/api/users/:id/status', requireAuth, requireRole('admin'), (req, res)
     if (!updated) return res.status(404).json({ error: 'User not found' });
     return res.json({ success: true, data: updated });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to update user status' });
+    return failed(res, err, 'Failed to update user status');
   }
 });
 
 // 26. Hazard Reports & Dynamic Blocked Roads (Requirement 9)
-app.get('/api/hazard-reports', requireAuth, (req, res) => {
+app.get('/api/hazard-reports', requireAuth, requireRole('responder', 'admin'), (req, res) => {
   try {
     const { status, type } = req.query;
     const list = getHazardReports({ status, type });
     return res.json({ success: true, count: list.length, data: list });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to fetch hazard reports' });
+    return failed(res, err, 'Failed to fetch hazard reports');
   }
 });
 
-app.post('/api/hazard-reports', requireAuth, (req, res) => {
+app.post('/api/hazard-reports', requireAuth, reportLimit, (req, res) => {
   try {
     const created = createHazardReport({
       ...req.body,
@@ -1131,7 +1168,7 @@ app.post('/api/hazard-reports', requireAuth, (req, res) => {
       data: created,
     });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to submit hazard report' });
+    return failed(res, err, 'Failed to submit hazard report');
   }
 });
 
@@ -1141,12 +1178,14 @@ app.patch('/api/hazard-reports/:id/verify', requireAuth, requireRole('admin'), (
     if (!verified) return res.status(404).json({ error: 'Hazard report not found' });
     return res.json({
       success: true,
-      message: 'Hazard verified. Dynamic blocked road incorporated into routing engine.',
+      message: verified.roadFeature
+        ? 'Hazard verified. Dynamic blocked road incorporated into routing engine.'
+        : 'Hazard verified. It has no map pin, so the routes cannot avoid it.',
       data: verified.report,
       road_feature: verified.roadFeature,
     });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to verify hazard report' });
+    return failed(res, err, 'Failed to verify hazard report');
   }
 });
 
@@ -1156,22 +1195,22 @@ app.patch('/api/hazard-reports/:id/reject', requireAuth, requireRole('admin'), (
     if (!rejected) return res.status(404).json({ error: 'Hazard report not found' });
     return res.json({ success: true, message: 'Hazard report rejected', data: rejected });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to reject hazard report' });
+    return failed(res, err, 'Failed to reject hazard report');
   }
 });
 
 // 27. Team Messages & Notifications (Requirement 2)
-app.get('/api/messages', requireAuth, (req, res) => {
+app.get('/api/messages', requireAuth, requireRole('responder', 'admin'), (req, res) => {
   try {
     const { category } = req.query;
     const list = getMessages({ category });
     return res.json({ success: true, count: list.length, data: list });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to fetch messages' });
+    return failed(res, err, 'Failed to fetch messages');
   }
 });
 
-app.post('/api/messages', requireAuth, (req, res) => {
+app.post('/api/messages', requireAuth, requireRole('responder', 'admin'), messageLimit, (req, res) => {
   try {
     const { title, text, category } = req.body;
     if (!text) return res.status(400).json({ error: 'Message text is required' });
@@ -1179,12 +1218,12 @@ app.post('/api/messages', requireAuth, (req, res) => {
       title: title || 'Team Message',
       text,
       category: category || 'team_message',
-      sender: req.profile?.full_name || 'Field Operator',
-      sender_role: req.profile?.role || 'responder',
+      sender: req.profile.full_name || 'Field Operator',
+      sender_role: req.profile.role,
     });
     return res.status(201).json({ success: true, data: created });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to post message' });
+    return failed(res, err, 'Failed to post message');
   }
 });
 
@@ -1194,24 +1233,28 @@ app.get('/api/analytics/overview', requireAuth, requireRole('admin'), (req, res)
     const overview = getAnalyticsOverview({ range: req.query.range });
     return res.json({ success: true, data: overview });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to calculate analytics overview' });
+    return failed(res, err, 'Failed to calculate analytics overview');
   }
 });
 
 app.get('/api/incidents/export.csv', requireAuth, requireRole('admin'), async (req, res) => {
   try {
     const incidents = await getAllSOS({ status: null, priority: null });
-    const headers = ['Incident_ID', 'Citizen', 'Phone', 'Type', 'Priority', 'Status', 'People_Count', 'Latitude', 'Longitude', 'Created_At'];
+    const headers = ['Incident_ID', 'Citizen', 'Phone', 'Type', 'Priority', 'Status', 'People_Count', 'Latitude', 'Longitude', 'Location_Source', 'Created_At'];
+    // Citizens type some of these words. Quotes are doubled, and a leading = + - @ gets a '
+    // in front, so that Excel shows the text instead of running it as a formula.
+    const cell = (text) => `"${String(text ?? '').replace(/"/g, '""').replace(/^[=+\-@\t\r]/, "'$&")}"`;
     const rows = (incidents || []).map((inc) => [
       inc.id,
-      `"${inc.citizen_name || 'Anonymous'}"`,
-      `"${inc.citizen_phone || ''}"`,
-      `"${inc.emergency_type || inc.type || ''}"`,
+      cell(inc.citizen_name || 'Anonymous'),
+      cell(inc.citizen_phone),
+      cell(inc.emergency_type),
       inc.priority,
       inc.status,
       inc.people_count,
       inc.latitude,
       inc.longitude,
+      inc.location_source,
       inc.created_at,
     ]);
 
@@ -1220,9 +1263,27 @@ app.get('/api/incidents/export.csv', requireAuth, requireRole('admin'), async (r
     res.setHeader('Content-Disposition', 'attachment; filename="resq_incidents_export.csv"');
     return res.send(csvContent);
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to export incidents CSV' });
+    return failed(res, err, 'Failed to export incidents CSV');
   }
 });
+
+// ============================================================================
+// Everything that no route above answered
+// ============================================================================
+app.use((req, res) => res.status(404).json({ error: 'Not Found' }));
+
+// Four arguments on purpose: that is how Express knows this is the error handler
+// eslint-disable-next-line no-unused-vars
+app.use((err, req, res, next) => {
+  if (res.headersSent) return res.end();
+  if (err.type === 'entity.too.large') return failed(res, err, 'This is too large to send', 413);
+  if (err.status >= 400 && err.status < 500) return failed(res, err, 'The request could not be read', 400);
+  return failed(res, err, 'Something went wrong on the server');
+});
+
+if (demoEnabled()) {
+  console.warn('[ResQ Server] WARNING: ENABLE_DEMO_AUTH is on. Anyone can log in as admin. Never use this on a public site.');
+}
 
 // Start listening
 const server = app.listen(PORT, () => {

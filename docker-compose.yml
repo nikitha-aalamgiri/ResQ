@@ -13,6 +13,8 @@ services:
     environment:
       NODE_ENV: production
       PORT: 5000
+      # Proxies in front of the server: 1 = Nginx. Behind CloudFront too, set it to 2.
+      TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-1}
     # No "ports" here on purpose: only the client container can reach the server.
     init: true
     restart: unless-stopped
@@ -32,6 +34,7 @@ services:
         VITE_SUPABASE_URL: ${VITE_SUPABASE_URL:?Add VITE_SUPABASE_URL to the .env file in the repo root}
         VITE_SUPABASE_ANON_KEY: ${VITE_SUPABASE_ANON_KEY:?Add VITE_SUPABASE_ANON_KEY to the .env file in the repo root}
         VITE_API_URL: /api
+        VITE_ENABLE_DEMO_AUTH: ${VITE_ENABLE_DEMO_AUTH:-false}
     ports:
       - "8080:80"
     depends_on:

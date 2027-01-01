@@ -14,6 +14,7 @@ export const QUEUE_CHANGED = 'resq:sos-queue';
 export const SOS_SENT = 'resq:sos-sent';
 
 // The server looked at the SOS and refused it. Sending the same thing again cannot help.
+// 429 (too many) must never be in this list: that SOS has to be sent again later.
 const REFUSED = [400, 409, 413, 422];
 
 // The app before this version sent this place when it did not know where the person was
@@ -146,7 +147,8 @@ export const isRefused = (err) => REFUSED.includes(err?.status);
  * What the SOS button does. The answer is one of:
  * sent    - the server has it
  * refused - the server looked at it and said no (message tells why)
- * kept    - not sent yet, kept on this phone and tried again
+ * kept    - not sent yet, kept on this phone and tried again (limited: too many SOS in a
+ *           short time, so it can take some minutes)
  * lost    - not sent, and this phone has no room to keep it
  */
 export async function submitSOS({ payload, userId, send, shrink, storage = phoneStorage() }) {
@@ -157,7 +159,7 @@ export async function submitSOS({ payload, userId, send, shrink, storage = phone
     console.warn('[SOS] Not sent:', err.message);
     if (isRefused(err)) return { state: 'refused', message: err.message };
     const item = await keepUnsentSOS({ payload, userId }, { shrink, storage });
-    return item ? { state: 'kept', item } : { state: 'lost' };
+    return item ? { state: 'kept', item, limited: err.status === 429 } : { state: 'lost' };
   }
   removeUnsentSOS(payload.client_request_id, storage);
   announce(SOS_SENT, { requestId: payload.client_request_id, ...sent });

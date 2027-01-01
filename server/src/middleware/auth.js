@@ -2,6 +2,8 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { supabase } from '../config/supabase.js';
+import { demoEnabled } from '../config/demo.js';
+import { limitLogins } from './limits.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -73,12 +75,19 @@ const CANNOT_CHECK = {
   message: 'Could not check your login right now. Please try again.'
 };
 
+/** The profile behind a demo token, or null. Always null when demo is off. */
+function demoProfileFor(token) {
+  if (!demoEnabled()) return null;
+  // hasOwn: without it, words like "constructor" would count as a login
+  if (Object.hasOwn(DEMO_ACCOUNTS, token)) return DEMO_ACCOUNTS[token];
+  return token === 'demo-token-citizen-custom' ? getCustomDemoCitizen() : null;
+}
+
 /**
- * Authentication Middleware
- * Validates Supabase JWT Bearer token or demo test token from Authorization header.
+ * Checks the Supabase login token (or, only when demo is on, a demo token).
  * Attaches req.user and req.profile.
  */
-export const requireAuth = async (req, res, next) => {
+const checkLogin = async (req, res, next) => {
   try {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -96,21 +105,15 @@ export const requireAuth = async (req, res, next) => {
       });
     }
 
-    // 1. Fast-path for verified demo drill tokens
-    if (DEMO_ACCOUNTS[token]) {
-      const demoProfile = DEMO_ACCOUNTS[token];
-      req.user = { id: demoProfile.id, email: demoProfile.email, role: demoProfile.role };
+    // 1. Demo tokens, refused here without asking Supabase when demo is off
+    const demoProfile = demoProfileFor(token);
+    if (demoProfile) {
+      req.user = { id: demoProfile.id, email: demoProfile.email };
       req.profile = demoProfile;
       return next();
     }
-
-    if (token === 'demo-token-citizen-custom') {
-      const customCitizen = getCustomDemoCitizen();
-      if (customCitizen) {
-        req.user = { id: customCitizen.id, email: customCitizen.email, role: 'citizen' };
-        req.profile = customCitizen;
-        return next();
-      }
+    if (token.startsWith('demo-token-')) {
+      return res.status(401).json({ error: 'Unauthorized', message: 'Demo logins are switched off' });
     }
 
     // 2. Real Supabase JWT Verification
@@ -163,12 +166,11 @@ export const requireAuth = async (req, res, next) => {
 
     next();
   } catch (err) {
-    return res.status(500).json({
-      error: 'Internal Server Error',
-      message: 'Failed to authenticate request',
-      details: err.message
-    });
+    console.error('[Auth] Login check failed:', err.message);
+    return res.status(503).json(CANNOT_CHECK);
   }
 };
+
+export const requireAuth = limitLogins(checkLogin);
 
 export default requireAuth;

@@ -1,24 +1,34 @@
 import React, { useState } from 'react';
+import { useLang } from '../../context/LangContext';
+import { useMyLocation } from '../../lib/useMyLocation';
+import { MyLocationNote } from './MyLocation';
 import { apiFetch } from '../../lib/api';
 import { broadcastSOSEvent } from '../../lib/broadcast';
 import { Modal, Button, Badge, PhotoPicker } from '../ui';
-import { AlertTriangle, MapPin, Send } from 'lucide-react';
+import { AlertTriangle, Send } from 'lucide-react';
 
-export const HazardReportModal = ({ isOpen, onClose, userCoords = [17.3750, 78.4867] }) => {
+// GPS starts only when the form is open
+export const HazardReportModal = ({ isOpen, onClose }) => (isOpen ? <HazardReportForm onClose={onClose} /> : null);
+
+const HazardReportForm = ({ onClose }) => {
+  const { t } = useLang();
+  const me = useMyLocation('now');
   const [roadName, setRoadName] = useState('');
-  const [locationName, setLocationName] = useState('Chaderghat - Moosarambagh Link');
+  const [locationName, setLocationName] = useState('');
   const [hazardType, setHazardType] = useState('blocked_road');
   const [severity, setSeverity] = useState('high');
   const [description, setDescription] = useState('');
   const [photo, setPhoto] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const [sendFailed, setSendFailed] = useState(false);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!roadName.trim()) return;
+    if (!roadName.trim() || !locationName.trim()) return;
 
     setSubmitting(true);
+    setSendFailed(false);
     try {
       const payload = {
         title: roadName,
@@ -26,8 +36,9 @@ export const HazardReportModal = ({ isOpen, onClose, userCoords = [17.3750, 78.4
         location: locationName,
         type: hazardType,
         severity,
-        lat: userCoords[0],
-        lng: userCoords[1],
+        // Only a real GPS position. Without one the typed words are all we have.
+        lat: me.position?.[0] ?? null,
+        lng: me.position?.[1] ?? null,
         description: description || 'Waterlogged roadway impassable.',
         photo_url: photo,
       };
@@ -53,6 +64,7 @@ export const HazardReportModal = ({ isOpen, onClose, userCoords = [17.3750, 78.4
       }
     } catch (err) {
       console.error('Failed to submit hazard report:', err);
+      setSendFailed(true);
     } finally {
       setSubmitting(false);
     }
@@ -60,7 +72,7 @@ export const HazardReportModal = ({ isOpen, onClose, userCoords = [17.3750, 78.4
 
   return (
     <Modal
-      isOpen={isOpen}
+      isOpen
       onClose={onClose}
       title="Report Submerged Road or Obstacle"
     >
@@ -146,10 +158,12 @@ export const HazardReportModal = ({ isOpen, onClose, userCoords = [17.3750, 78.4
             helperText="Capture with camera or upload photo of road blockage or water level"
           />
 
-          <div className="pt-2 text-[11px] font-mono text-muted-text flex items-center gap-1">
-            <MapPin className="w-3.5 h-3.5 text-teal-deep" />
-            <span>GPS: {userCoords[0].toFixed(4)}, {userCoords[1].toFixed(4)}</span>
+          <div className="pt-2 space-y-1">
+            <MyLocationNote me={me} note={t('location.reportWordsOnly')} />
+            {me.position && <p className="text-[11px] text-muted-text">{t('location.reportWithGps')}</p>}
           </div>
+
+          {sendFailed && <p role="alert" className="text-xs font-bold text-[#B42318]">{t('location.reportFailed')}</p>}
 
           <div className="pt-3 border-t border-app-border flex justify-end gap-2">
             <Button

@@ -11,7 +11,8 @@ export const requireRole = (...allowedRoles) => {
       });
     }
 
-    const currentRole = req.profile.role || req.user.role || 'citizen';
+    // From the profiles table only (see auth.js), never from the token or the browser
+    const currentRole = req.profile.role;
 
     if (!allowedRoles.includes(currentRole)) {
       return res.status(403).json({

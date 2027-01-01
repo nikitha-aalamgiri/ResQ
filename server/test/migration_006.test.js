@@ -7,7 +7,7 @@ import './offline-env.js'; // must stay first: no live database in tests
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  MIGRATION_006, readSql, freshDb, emptyDb, databaseBefore006, asRole, addPerson, structure, snapshot,
+  MIGRATION_006, MIGRATION_007, readSql, freshDb, emptyDb, databaseBefore006, asRole, addPerson, structure, snapshot,
 } from './helpers/testDb.js';
 
 const migration = readSql(MIGRATION_006);
@@ -68,7 +68,8 @@ describe('Migration 006 on the database as it was before', () => {
     assert.equal(await newSosId(db), 'FQ1029');
   });
 
-  it('ends with exactly the same structure as a fresh install', async () => {
+  it('together with 007, ends with exactly the same structure as a fresh install', async () => {
+    await db.exec(readSql(MIGRATION_007));
     assert.deepEqual(await structure(db), await structure(await freshDb()));
   });
 });
@@ -82,12 +83,15 @@ describe('Migration 006 run at the wrong time', () => {
     assert.deepEqual(await snapshot(db), once);
   });
 
-  it('run on a fresh install: changes nothing', async () => {
-    for (const seed of [true, false]) {
-      const db = await freshDb({ seed });
-      const fresh = await snapshot(db);
-      await db.exec(migration);
-      assert.deepEqual(await snapshot(db), fresh, `seed: ${seed}`);
+  it('run on a fresh install, or after 007: stops and changes nothing', async () => {
+    // Otherwise the old create_sos would come back next to the new one
+    const upgraded = await databaseBefore006();
+    await upgraded.exec(migration);
+    await upgraded.exec(readSql(MIGRATION_007));
+    for (const db of [await freshDb(), await freshDb({ seed: false }), upgraded]) {
+      const untouched = await snapshot(db);
+      assert.match((await runAndFail(db, migration)).message, /MIGRATION_006_NOT_NEEDED/);
+      assert.deepEqual(await snapshot(db), untouched);
     }
   });
 

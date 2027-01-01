@@ -5,7 +5,7 @@ import { getNearestOpenShelter, incrementShelterOccupancy } from './shelterStore
 /**
  * SOS requests and their history live in PostgreSQL only. Nothing is kept in memory.
  * Every write goes through a database function that saves the SOS and its history row
- * together (see supabase/migrations/006_sos_source_of_truth.sql).
+ * together (see supabase/migrations/006 and 007).
  *
  * If the database cannot be reached or refuses, these functions THROW a DatabaseError.
  * Expected answers such as "already taken" are returned as { error, code, status }.
@@ -73,9 +73,17 @@ const suggestShelter = (row) => {
   return getNearestOpenShelter({ lat: sos.latitude, lng: sos.longitude, minCapacity: sos.people_count }) || null;
 };
 
+/**
+ * Older versions saved this text as the address when nobody typed one, even for a person
+ * trapped in water. It is not an address and it is not true, so nobody gets to see it.
+ */
+export const realAddress = (text) => (/^\s*Safe Zone \(/i.test(text || '') ? null : text?.trim() || null);
+const NO_ADDRESS = 'Address not given';
+
 const toSos = (row) => ({
   ...row,
   ...readPin(row),
+  address: realAddress(row.address) || NO_ADDRESS,
   timeline: row.timeline || [],
   responder: describeResponder(row.responder),
   ...(row.status === 'RESCUED' ? { recommended_shelter: suggestShelter(row) } : {}),
@@ -154,6 +162,17 @@ export const getSOSById = async (id) => {
   return row ? toSos(row) : null;
 };
 
+/**
+ * May this person open this SOS? The one who sent it: yes. An admin: always.
+ * A responder: only while it waits for somebody, or when it is theirs.
+ * The database has the same rule for direct reads (supabase/rls.sql).
+ */
+export const canSeeSOS = (sos, profile, userId) => {
+  if (!sos || !userId) return false;
+  if (profile.role === 'admin' || sos.citizen_id === userId) return true;
+  return profile.role === 'responder' && (sos.status === 'WAITING' || sos.assigned_responder_id === userId);
+};
+
 const distanceKm = (lat1, lng1, lat2, lng2) => {
   if (![lat1, lng1, lat2, lng2].every(Number.isFinite)) return null;
   const rad = Math.PI / 180;
@@ -163,8 +182,12 @@ const distanceKm = (lat1, lng1, lat2, lng2) => {
   return Number((6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))).toFixed(1));
 };
 
-/** All SOS for responders and admins, most urgent first. */
-export const getAllSOS = async ({ status, priority, q, responderLat = 17.385, responderLng = 78.4867 } = {}) => {
+/**
+ * The SOS list, most urgent first. onlyFor = a responder's ID: just the waiting ones and
+ * their own. The distance is null unless a real starting place is given.
+ */
+export const getAllSOS = async ({ status, priority, q, fromLat, fromLng, onlyFor = null } = {}) => {
+  if (onlyFor !== null && !UUID.test(onlyFor)) return [];
   const wantedStatus = status && status !== 'all' ? String(status).toUpperCase() : null;
   const wantedPriority = priority && priority !== 'all' ? String(priority).toLowerCase() : null;
   if (wantedStatus && !SOS_STATUSES.includes(wantedStatus)) return [];
@@ -173,6 +196,7 @@ export const getAllSOS = async ({ status, priority, q, responderLat = 17.385, re
   const rows = [];
   for (let from = 0; ; from += PAGE_SIZE) {
     let query = selectSos();
+    if (onlyFor) query = query.or(`status.eq.WAITING,assigned_responder_id.eq.${onlyFor}`);
     if (wantedStatus) query = query.eq('status', wantedStatus);
     if (wantedPriority) query = query.eq('priority', wantedPriority);
     const page = await run(
@@ -194,7 +218,7 @@ export const getAllSOS = async ({ status, priority, q, responderLat = 17.385, re
     )
     .map((row) => ({
       ...toSos(row),
-      distance_km: distanceKm(Number(responderLat), Number(responderLng), row.latitude, row.longitude),
+      distance_km: distanceKm(Number.parseFloat(fromLat), Number.parseFloat(fromLng), row.latitude, row.longitude),
     }))
     // The rows are already newest first, and sort() keeps that order within a priority
     .sort((a, b) => PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority));
@@ -244,8 +268,9 @@ export const createSOSRequest = async ({ client_request_id, photo_data, ...sos }
     p_special_needs: sos.special_needs || null,
     p_latitude: sos.latitude ?? NO_PIN,
     p_longitude: sos.longitude ?? NO_PIN,
-    p_address: sos.address || 'Address not given',
+    p_address: sos.address || NO_ADDRESS,
     p_landmark: sos.landmark || null,
+    p_location_source: sos.location_source || 'unknown',
   });
 
   if (answer.result === 'REQUEST_ID_IN_USE') {

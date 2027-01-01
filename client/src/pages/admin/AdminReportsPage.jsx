@@ -71,8 +71,10 @@ export const AdminReportsPage = () => {
         });
 
         setToast({
-          title: 'Road Blockage Verified & Enacted',
-          message: `${report.road_name || report.title} added to active blocked roads. Safe routing engine will now automatically detour around it.`,
+          title: res.road_feature ? 'Road Blockage Verified & Enacted' : 'Report Verified, Road Not Blocked',
+          message: res.road_feature
+            ? `${report.road_name || report.title} added to active blocked roads. Safe routing engine will now automatically detour around it.`
+            : 'This report has no map pin, so the routes cannot avoid the road.',
           type: 'high',
         });
 
@@ -345,7 +347,7 @@ export const AdminReportsPage = () => {
               </div>
               <div className="flex justify-between">
                 <span className="text-muted-text">Coordinates:</span>
-                <span className="font-mono text-teal-deep">{previewReport.lat.toFixed(4)}, {previewReport.lng.toFixed(4)}</span>
+                <span className="font-mono text-teal-deep">{normalizeLatLng(previewReport)?.map((n) => n.toFixed(4)).join(', ') || 'No map pin: only the words above'}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-muted-text">Description:</span>
@@ -355,7 +357,7 @@ export const AdminReportsPage = () => {
 
             <div className="flex justify-between items-center pt-2">
               <span className="text-[11px] text-muted-text">
-                {previewReport.status === 'verified' ? 'Active in Routing Engine' : 'Pending Administrative Approval'}
+                {previewReport.status === 'verified' ? (normalizeLatLng(previewReport) ? 'Active in Routing Engine' : 'Verified, but without a map pin') : 'Pending Administrative Approval'}
               </span>
               <Button
                 variant="outline"
